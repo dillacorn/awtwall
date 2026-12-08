@@ -208,6 +208,16 @@ awtwall --version
 
 For upgrade instructions, see [UPDATE.md](UPDATE.md).
 
+## Development checks
+
+Run the same portable regression checks used by active CI from a repository clone on Linux. Requires Bash, Git, jq and standard Linux command-line utilities.
+
+```bash
+bash tests/validate.sh
+```
+
+These checks do not require a live Wayland session or wallpaper backend. They do not replace hardware/runtime testing. Public source retains the test suite; CI orchestration is maintained separately.
+
 ## License
 
 This project is licensed under the [MIT License](LICENSE).

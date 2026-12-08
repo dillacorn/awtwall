@@ -46,14 +46,7 @@ Apply the user's authorization to the requested operation and work, without intr
 
 ## Validation
 
-For Bash or behavior changes, run the strongest applicable checks available:
-
-```bash
-bash -n awtwall awtwall-installer awtwall-update tests/*.sh
-git diff --check
-./tests/test-select-only.sh
-./tests/test-select-only-runtime.sh
-```
+For Bash or behavior changes, run `bash tests/validate.sh` from a clone. This is the shared validation entrypoint for local contributors and active CI. Keep test code and this entrypoint portable and public; keep private workflow configuration out of public exports.
 
 Run `shellcheck` on changed shell files when it is available and the repository's existing style does not intentionally conflict with it.
 
