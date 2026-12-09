@@ -20,7 +20,7 @@ Apply the user's authorization to the requested operation and work, without intr
 - `awtwall` is the main application. Keep it as a single Bash executable unless the maintainer explicitly asks to split it.
 - `awtwall-installer` manages manual installation and manual uninstall behavior.
 - `awtwall-update` updates manual installations from the repository.
-- `README.md`, `INSTALL.md`, `UPDATE.md`, and `UNINSTALL.md` are the canonical user-facing documentation.
+- `README.md`, `INSTALL.md`, `UPDATE.md`, `UNINSTALL.md`, and `USAGE.md` are the canonical user-facing documentation.
 - `tests/` contains focused regression tests. Add or extend tests when behavior changes can be exercised non-interactively.
 
 ## Behavior to preserve
@@ -56,7 +56,10 @@ Do not claim runtime wallpaper, compositor, preview, or terminal UI behavior is 
 
 ## Documentation and releases
 
-- Keep `README.md` concise and point detailed install/update/uninstall procedures to their dedicated guides.
+- Match validation to the change: prose-only edits get diff/link checks, code/config changes targeted tests, and mixed, uncertain, shared-infrastructure changes or releases full required validation. Preserve required checks.
+- Keep human-facing docs, help, menus, notifications, and release notes short; retain necessary safeguards and detail in reference files.
+
+- Keep `README.md` concise and link dedicated guides by their exact filenames, followed by a short description.
 - When installation behavior changes, update `INSTALL.md` and any affected installer text together.
 - When update behavior changes, update `UPDATE.md` and `awtwall-update` together.
 - When uninstall behavior changes, update `UNINSTALL.md` and `awtwall-installer` together.
