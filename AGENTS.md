@@ -30,6 +30,7 @@ Apply the user's authorization to the exact requested operation, version and des
 - User state lives under `~/.config/awtwall/`; disposable cache/debug data lives under `~/.cache/awtwall/`.
 - Preserve per-output wallpaper state and restore behavior.
 - Preserve keyboard-first controls and mouse support.
+- Resolve automatic icon style once for interactive browsing using optional Fontconfig; fall back to Unicode when no Nerd Font is detected or the probe fails. Explicit CLI style overrides environment style. Never install fonts or probe during restore/random-only operations.
 - Setting menus must continue to support direct number selection and closing by pressing the same setting key again.
 - `--select-only` is an isolation boundary: it must not apply a wallpaper, require a wallpaper backend, run post-apply hooks, expose normal backend/display targeting controls, or mutate normal wallpaper/backend persistence state.
 - Do not change compositor monitor configuration. Display discovery is read-only.

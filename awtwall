@@ -30,7 +30,7 @@ APP_NAME="awtwall"
 APP_ID="awtwall"
 
 # AWTWALL_VERSION_BLOCK_BEGIN
-AWTWALL_VERSION="${AWTWALL_VERSION:-v3.0.0}"  # bump for releases
+AWTWALL_VERSION="${AWTWALL_VERSION:-v3.0.1}"  # bump for releases
 AWTWALL_REPO="${AWTWALL_REPO:-dillacorn/awtwall}"
 AWTWALL_UPDATE_CMD="${AWTWALL_UPDATE_CMD:-}"
 
@@ -191,7 +191,7 @@ HYPERPAPER_MODE="cover"         # cover | contain | center
 : "${WALLPICKER_INPUT_POLL_S:=0.20}"  # seconds; enables resize refresh without keypress
 : "${WALLPICKER_RESIZE_RESCAN:=0}"   # 1=run full refresh_action on resize (clears find + rescans)
 : "${WALLPICKER_FORCE_ENCODER:=}"  # chafa|img2sixel|magick|kitty
-: "${WALLPICKER_ICONS:=unicode}"  # unicode|nerd
+: "${WALLPICKER_ICONS:=auto}"  # auto|unicode|nerd
 : "${WALLPICKER_IMG2SIXEL_MODE:=7bit}"  # 7bit|8bit|-7|-8|7|8
 : "${WALLPICKER_PREWARM_VISIBLE_PAGE:=0}"  # 0=off (faster startup), 1=warm visible page before draw
 : "${WALLPICKER_SORT_SCAN:=1}"           # 1=stable sort, 0=faster unsorted scan
@@ -317,6 +317,18 @@ declare -A BACKEND_STATE_OUTPUT_BACKEND_MAP=()
 # ---------- helpers ----------
 msg() { STATUS_MSG="$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# Fontconfig can detect installed fonts, not the terminal's active font.
+# Query once for interactive browsing only; explicit styles never probe.
+resolve_icon_style() {
+  [[ "$WALLPICKER_ICONS" == auto ]] || return 0
+  WALLPICKER_ICONS=unicode
+  local families
+  if have fc-list && families="$(fc-list --format '%{family}\n' 2>/dev/null)" &&
+     grep -Ei '(^|[[:space:],])Nerd Font([[:space:],]|$)' <<<"$families" >/dev/null; then
+    WALLPICKER_ICONS=nerd
+  fi
+}
 
 post_exec_label() {
   if (( POST_EXEC_ENABLED == 1 )) && [[ -n "${POST_EXEC_CMD:-}" ]]; then
@@ -3184,8 +3196,8 @@ page_start_for_sel() {
 render_tile_x() { printf '%d' $(( 1 + $1 * (CELL_W + GAP_W) )); }
 render_tile_y() { printf '%d' "${GRID_ROW_Y[$1]}"; }
 
-# Standard text glyphs, not private-use Nerd Font characters. Fall back to
-# plain labels in non-UTF-8 locales. Set the caller's local prefix variable.
+# Use the resolved icon style; fall back to plain labels in non-UTF-8
+# locales. Set the caller's local prefix variable.
 ui_action_icon() {
   local glyph=""
   if [[ "${WALLPICKER_ICONS:-unicode}" == nerd ]]; then
@@ -3224,7 +3236,7 @@ ui_action_icon() {
       $'\e[F') glyph=$'\uf051' ;;
     esac
   fi
-  # Unicode is the default and also the fallback for non-UTF-8 locales.
+  # Unicode is the fallback when Nerd Font glyphs are unavailable.
   if (( ${#glyph} != 1 )); then
     case "$2" in
     '?') glyph='≡' ;;
@@ -4805,7 +4817,7 @@ Options:
   --no-mpvpaper           Random CLI actions skip .mp4 files
   --no-sixel              Disable image previews (UI only)
   --alt-screen            Use alternate screen buffer
-  --icons STYLE           unicode (default) | nerd (Nerd Font Mono)
+  --icons STYLE           auto (default) | unicode | nerd (Nerd Font Mono)
   --force-encoder NAME    chafa | img2sixel | magick | kitty
   --post-exec CMD         Run CMD after each successful wallpaper apply
   --no-post-exec          Disable the saved post-exec hook
@@ -4885,8 +4897,8 @@ parse_args() {
       --icons)
         [[ $# -ge 2 ]] || die "Missing value for $1"
         case "$2" in
-          unicode|nerd) WALLPICKER_ICONS="$2" ;;
-          *) die "Invalid --icons: $2 (use: unicode | nerd)" ;;
+          auto|unicode|nerd) WALLPICKER_ICONS="$2" ;;
+          *) die "Invalid --icons: $2 (use: auto | unicode | nerd)" ;;
         esac
         shift 2
         ;;
@@ -4961,8 +4973,8 @@ main() {
   parse_args "$@"
 
   case "$WALLPICKER_ICONS" in
-    unicode|nerd) ;;
-    *) die "Invalid WALLPICKER_ICONS: $WALLPICKER_ICONS (use: unicode | nerd)" ;;
+    auto|unicode|nerd) ;;
+    *) die "Invalid WALLPICKER_ICONS: $WALLPICKER_ICONS (use: auto | unicode | nerd)" ;;
   esac
 
   [[ "$BACKEND" == "swww" || "$BACKEND" == "hyprpaper" || "$BACKEND" == "mpvpaper" ]] || BACKEND="hyprpaper"
@@ -4990,6 +5002,7 @@ main() {
 
   preflight_tty_checks
   check_runtime_requirements || exit 1
+  resolve_icon_style
 
   ui_enter
   draw_loading_screen "awtwall" "Scanning wallpapers and loading state..."

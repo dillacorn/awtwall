@@ -18,7 +18,7 @@
 --no-mpvpaper           Random CLI actions skip .mp4 files
 --no-sixel              Disable image previews (UI only)
 --alt-screen            Use alternate screen buffer
---icons STYLE           unicode (default) | nerd (Nerd Font Mono)
+--icons STYLE           auto (default) | unicode | nerd (Nerd Font Mono)
 --force-encoder NAME    chafa | img2sixel | magick | kitty
 --post-exec CMD         Run CMD after each successful wallpaper apply
 --no-post-exec          Disable the saved post-exec hook
@@ -65,7 +65,7 @@ Mouse click, `Space`, or `Enter` accepts the current item. `Escape`, `q`, or `Q`
 
 ## Icon styles
 
-Unicode icons are the default. To use the more recognizable Nerd Font icons, configure your terminal to use a [Nerd Font Mono](https://www.nerdfonts.com/font-downloads) font and run `awtwall --icons nerd`. Set `WALLPICKER_ICONS=nerd` in your environment to use this style by default. Use `--icons unicode` to override it. No font installation or detection is performed by awtwall.
+Awtwall automatically uses Nerd Font icons when Fontconfig detects an installed Nerd Font, otherwise it uses Unicode. For consistent one-cell icons, configure your terminal to use a [Nerd Font Mono](https://www.nerdfonts.com/font-downloads) font. Font detection cannot determine the active terminal font; use `--icons unicode` or `--icons nerd` to override it, or set `WALLPICKER_ICONS` to `unicode`, `nerd`, or `auto`. Awtwall never installs fonts.
 
 ## Preview backends
 
