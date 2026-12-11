@@ -4,11 +4,11 @@ These instructions apply to the entire repository.
 
 ## Merge and release authorization
 
-Apply the user's authorization to the requested operation and work, without introducing unnecessary repeat approvals.
+Apply the user's authorization to the exact requested operation, version and destination. Complete scoped changes and validation on a development branch, then obtain explicit version-specific final approval before delivery. An explicit instruction approving a named candidate for release once its required checks pass satisfies that checkpoint; generic praise or open-ended permission does not. Do not ask again for the same approved candidate.
 
 - **Implementation is not publication.** A request to investigate, fix, revise, implement, or test permits that scoped work and appropriate feature branches/pull requests; it does not by itself authorize merging to the default branch, creating a tag, or publishing a release.
-- **Act on explicit delivery instructions.** "Merge", "push/apply directly to main", and "publish/release" authorize their respective operations for the specified change. "Merge and release" authorizes both; an explicit request to make a release also authorizes the necessary merge of that release's scoped changes unless the user sets a different destination or restriction. Do not add separate approval gates for already-authorized steps.
-- **Authorization survives revisions.** An approved merge/release remains authorized while the same work is being prepared or corrected. If the user interrupts that release to request a small bug fix, "working", "looks good", "good to go", "continue", or equivalent confirmation can resume the *existing, pending* authorization when that intent is clear. Do not demand a repeated release request.
+- **Act on explicit delivery instructions.** "Merge", "push/apply directly to main", and "publish/release" authorize their respective operations for the specified change. Explicit version-specific release approval also authorizes the necessary merge unless restricted. Forgejo, GitHub and AUR delivery are distinct targets.
+- **Candidate changes require renewed approval.** Do not reuse approval for a different version, destination, materially changed scope or new deferred release blocker. Small corrections and required validation within the same explicitly approved scope do not require repeated approval.
 - **Honor pauses and cancellations.** "Wait", "hold off", or similar pauses publication until the user signals resumption; cancellation or an explicit "do not release" withdraws that permission. If the requested release's scope, target, or version changes materially, seek fresh authorization before publication.
 - **Authorization is single-use, not a standing mandate.** Once the authorized merge or release is completed, its approval is consumed. A follow-up correction after publication requires new approval to merge or publish, even if it relates to the same feature. Generic praise such as "perfect" or "that works" does not authorize a *new* merge or release.
 - **Testing is not a mandatory user checkpoint.** The user may authorize a merge/release without manual runtime testing. Perform available automated checks when practical, distinguish CI/static checks from actual runtime testing, and disclose any important unverified behavior. Do not block solely for missing user testing when the user explicitly chooses to proceed; disclose substantive test failures rather than silently treating them as success.
@@ -50,13 +50,13 @@ For Bash or behavior changes, run `bash tests/validate.sh` from a clone. This is
 
 Run `shellcheck` on changed shell files when it is available and the repository's existing style does not intentionally conflict with it.
 
-For documentation-only changes, verify Markdown links/paths against the current tree and run `git diff --check` when working from a local checkout.
+For documentation-only changes (including AGENTS.md), verify the exact diff and relevant Markdown links/paths; run `git diff --check` when working from a local checkout. Do not trigger full application CI for prose-only instructions, release metadata or published release-body edits. Reuse the verified full baseline when runtime, packaging, test coverage, runner isolation and security boundaries are unchanged. Focused checks are appropriate for isolated development; mixed/runtime, uncertain, security or packaging changes and new stable releases require full shared validation. Never bypass required checks or rerun identical successful CI merely because a ref changes.
 
 Do not claim runtime wallpaper, compositor, preview, or terminal UI behavior is verified unless it was actually exercised in an appropriate Wayland session.
 
 ## Documentation and releases
 
-- Match validation to the change: prose-only edits get diff/link checks, code/config changes targeted tests, and mixed, uncertain, shared-infrastructure changes or releases full required validation. Preserve required checks.
+- Before publishing a new stable release, compare the candidate against the previous public stable tag, verify the version in `awtwall`, tag availability, relevant tests, packaging/install/update contracts and release target. Review live issues and pull requests for release blockers; do not silently defer unresolved blockers or close them just to ship. No unrelated open work may be merged. Require successful full Forgejo validation of the exact candidate. Prefer fast-forward-only delivery to main; identical validated candidate and main SHAs do not require duplicate CI. Verify main, tag and release metadata after each write.
 - Keep human-facing docs, help, menus, notifications, and release notes short; retain necessary safeguards and detail in reference files.
 
 - Keep `README.md` concise and link dedicated guides by their exact filenames, followed by a short description.
@@ -64,7 +64,10 @@ Do not claim runtime wallpaper, compositor, preview, or terminal UI behavior is 
 - When update behavior changes, update `UPDATE.md` and `awtwall-update` together.
 - When uninstall behavior changes, update `UNINSTALL.md` and `awtwall-installer` together.
 - Release notes should link to the canonical install, update, and uninstall guides rather than duplicating long command sections.
-- Release notes must describe only behavior actually present in the tagged release. Do not move a tag just to pick up later documentation changes unless explicitly instructed.
+- Published Forgejo and GitHub release bodies are the authoritative release notes for their respective releases. Do not commit per-version release drafts or maintain a separate release-notes directory.
+- Compare against the previous public stable release and summarize only net user-visible changes that ship. Describe a new feature once; omit bugs introduced and resolved during the same cycle, intermediate designs, reverted work, failed CI and development chronology.
+- Write release notes in the maintainer's natural voice: a short overview and concise, meaningful user-facing bullets. Stable release notes are a changelog, not a validation report. Omit Validation sections, test counts, internal CI status, private infrastructure, maintainer testing anecdotes and maintainer-only migrations. Retain consequential limitations and user-required migration instructions. Record CI, readiness and runtime coverage separately in private review records. No arbitrary word-count ceiling.
+- Do not move a tag just to pick up later documentation changes unless explicitly instructed.
 
 ### Private validation and manual release maintenance
 

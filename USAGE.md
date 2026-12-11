@@ -18,6 +18,7 @@
 --no-mpvpaper           Random CLI actions skip .mp4 files
 --no-sixel              Disable image previews (UI only)
 --alt-screen            Use alternate screen buffer
+--icons STYLE           unicode (default) | nerd (Nerd Font Mono)
 --force-encoder NAME    chafa | img2sixel | magick | kitty
 --post-exec CMD         Run CMD after each successful wallpaper apply
 --no-post-exec          Disable the saved post-exec hook
@@ -62,6 +63,10 @@ Use `--select-result PATH` when another application needs a machine-consumable r
 
 Mouse click, `Space`, or `Enter` accepts the current item. `Escape`, `q`, or `Q` cancels without returning a selection.
 
+## Icon styles
+
+Unicode icons are the default. To use the more recognizable Nerd Font icons, configure your terminal to use a [Nerd Font Mono](https://www.nerdfonts.com/font-downloads) font and run `awtwall --icons nerd`. Set `WALLPICKER_ICONS=nerd` in your environment to use this style by default. Use `--icons unicode` to override it. No font installation or detection is performed by awtwall.
+
 ## Preview backends
 
 awtwall supports:
@@ -90,7 +95,11 @@ Used for `.mp4` video wallpapers. If `mpvpaper` is selected for a still image, a
 
 ### Wallpaper browser
 
-- Arrow keys or `h`, `j`, `k`, `l` to move
+- Arrow keys or `h`, `j`, `k`, `l` to move; directional movement wraps between the first and last wallpaper
+- Header and footer controls are directly clickable; `?` opens the full command list when needed (`More` appears in narrow terminals)
+- Bold keys show the keyboard shortcuts; click anywhere on a key, icon or label to run its action
+- Thumbnail labels show the filename and its media format on one row; vertical spacing adapts to terminal height
+- `Home` / `End` jump to the first / last wallpaper; `Page Up` / `Page Down` move six items
 - Mouse wheel to scroll
 - `Space` or `Enter` to apply the selected wallpaper
 - Mouse click to select and apply a wallpaper
@@ -101,10 +110,10 @@ Used for `.mp4` video wallpapers. If `mpvpaper` is selected for a still image, a
 - `D` to change the wallpaper directory
 - `n` to toggle recursive scanning
 - `o` to open the wallpaper directory
-- `x` to clear the preview cache
+- `x` to clear the preview cache after confirmation (`y`/`n` or click Yes/No); previews regenerate as you browse
 - `E` to configure the post-apply command hook
 - `v` or `V` to view version information
-- `q` or `Q` to quit
+- `q`, `Q`, or `Ctrl+C` to quit
 
 In selection-only mode, `Space`, `Enter`, or mouse click accepts the current item instead of applying it.
 
@@ -122,17 +131,19 @@ In selection-only mode, `Space`, `Enter`, or mouse click accepts the current ite
 
 Inside a setting menu:
 
-- Arrow keys or `h`, `j`, `k`, `l` move the selection
-- Number keys select a visible option directly
-- `Enter`, `Space`, or mouse click confirms
+- Arrow keys or `h`, `j`, `k`, `l` move the selection and wrap at the ends
+- Number keys select options 1–10 directly (`0` selects option 10)
+- `Enter`, `Space`, or mouse click confirms; the menu footer buttons also support mouse navigation and Back
 - Pressing the same setting key again closes its menu
-- `Escape`, `q`, or `Q` cancels and returns
+- `b`, `B`, `Escape`, `q`, or `Q` cancels and returns
+
+Text-entry prompts (Find, Folder and Hook) accept letters literally; they are not option menus.
 
 Backend/display controls are intentionally unavailable in selection-only mode.
 
 ## Display selector
 
-The display selector shows a scaled view of the compositor's live output layout and a numbered list containing each output's connector name, resolution, refresh rate, layout coordinates, and focused state.
+The display selector scales the compositor's live logical output layout proportionally to the terminal size and shows a numbered list with connector names, resolutions, refresh rates, layout coordinates, and focus. The diagram uses terminal character dimensions (`WALLPICKER_CHAR_PX_W` and `WALLPICKER_CHAR_PX_H`) to preserve aspect ratios. It falls back to the list when the layout cannot be drawn clearly or outputs overlap. Logical layout is not a measurement of physical monitor size.
 
 awtwall reads live compositor state only. Umbriel uses `umbriel outputs --json` for enabled monitors, current modes, logical layout, and focused-output detection. It does not modify compositor monitor configuration files.
 

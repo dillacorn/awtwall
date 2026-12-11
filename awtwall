@@ -30,7 +30,7 @@ APP_NAME="awtwall"
 APP_ID="awtwall"
 
 # AWTWALL_VERSION_BLOCK_BEGIN
-AWTWALL_VERSION="${AWTWALL_VERSION:-v2.2.1}"  # bump for releases
+AWTWALL_VERSION="${AWTWALL_VERSION:-v3.0.0}"  # bump for releases
 AWTWALL_REPO="${AWTWALL_REPO:-dillacorn/awtwall}"
 AWTWALL_UPDATE_CMD="${AWTWALL_UPDATE_CMD:-}"
 
@@ -191,6 +191,7 @@ HYPERPAPER_MODE="cover"         # cover | contain | center
 : "${WALLPICKER_INPUT_POLL_S:=0.20}"  # seconds; enables resize refresh without keypress
 : "${WALLPICKER_RESIZE_RESCAN:=0}"   # 1=run full refresh_action on resize (clears find + rescans)
 : "${WALLPICKER_FORCE_ENCODER:=}"  # chafa|img2sixel|magick|kitty
+: "${WALLPICKER_ICONS:=unicode}"  # unicode|nerd
 : "${WALLPICKER_IMG2SIXEL_MODE:=7bit}"  # 7bit|8bit|-7|-8|7|8
 : "${WALLPICKER_PREWARM_VISIBLE_PAGE:=0}"  # 0=off (faster startup), 1=warm visible page before draw
 : "${WALLPICKER_SORT_SCAN:=1}"           # 1=stable sort, 0=faster unsorted scan
@@ -210,19 +211,19 @@ THUMB_PX_H=$(( THUMB_CH_H * CHAR_PX_H ))
 IMG2SIXEL_MODE_FLAG="-7"
 IMG2SIXEL_MODE_LABEL="7-bit"
 
-# Geometry safety: cell must fully contain preview + spacer + filename + number row.
+# Geometry safety: cell must contain preview, one label row and two spare rows.
 # Prevents SIXEL tiles from overlapping/corrupting when scrolling or redrawing.
 if (( CELL_W < THUMB_CH_W )); then
   CELL_W=$THUMB_CH_W
 fi
-if (( CELL_H < THUMB_CH_H + 4 )); then
-  CELL_H=$(( THUMB_CH_H + 4 ))
+if (( CELL_H < THUMB_CH_H + 3 )); then
+  CELL_H=$(( THUMB_CH_H + 3 ))
 fi
 if (( GAP_W < 1 )); then GAP_W=1; fi
 if (( GAP_H < 0 )); then GAP_H=0; fi
 THUMB_STYLE_VERSION="sixel-grid-v4-qol-chafa-cells-mousefix2-midgrid-geom-bump-rowspacefix-165556"
 TOP_LINES=4
-BOTTOM_LINES=2
+BOTTOM_LINES=3  # two shortcut rows plus the prompt row
 CONFIG_DIR="${HOME}/.config/${APP_ID}"
 CACHE_DIR="${HOME}/.cache/${APP_ID}"
 THUMB_CACHE_DIR="${CACHE_DIR}/thumbs"
@@ -279,9 +280,15 @@ OPTION_MENU_LIST_END=0
 OPTION_MENU_VISIBLE_ROWS=0
 OPTION_MENU_LAYOUT_BOTTOM=0
 
+# Hit regions are rebuilt from the same segments that are rendered.
+declare -A UI_HIT_REGIONS=()
+MOUSE_ACTION_KEY=""
+
 
 GRID_COLS=1
 GRID_ROWS=1
+GRID_USABLE_H=0
+GRID_ROW_Y=()
 PAGE_SIZE=1
 
 TERM_COLS_LAST=0
@@ -298,6 +305,7 @@ NEED_FULL_REDRAW=1
 LOADING_SPINNER_IDX=0
 LAST_GRID_COLS=0
 LAST_GRID_ROWS=0
+LAST_GRID_USABLE_H=0
 
 declare -A HASH_CACHE=()
 declare -a RANDOM_CANDIDATES=()
@@ -3034,8 +3042,8 @@ ui_enter() {
 
 ui_leave() {
   if (( UI_ACTIVE == 0 )); then return 0; fi
-  tty_raw_off
   mouse_disable
+  tty_raw_off
   if [[ "${PREVIEW_MODE}" == "kitty" ]]; then kitty_clear_images; fi
   if [[ "${PREVIEW_MODE}" == "sixel" ]]; then sixel_mode_leave; fi
   printf '\e[0m'
@@ -3045,7 +3053,7 @@ ui_leave() {
   return 0
 }
 
-ui_clear() { printf '\e[2J\e[H'; }
+ui_clear() { UI_HIT_REGIONS=(); printf '\e[2J\e[H'; }
 ui_goto() { printf '\e[%d;%dH' "$1" "$2"; }
 ui_color_reset() { printf '\e[0m'; }
 ui_dim() { printf '\e[2m'; }
@@ -3129,24 +3137,35 @@ draw_page_cache_progress() {
 }
 
 calc_grid() {
-  local cols lines usable_w usable_h step_w step_h
+  local cols lines usable_w step_w step_h gr
   cols="$(term_cols)"
   lines="$(term_lines)"
 
   usable_w=$(( cols - 2 ))
-  usable_h=$(( lines - TOP_LINES - BOTTOM_LINES ))
+  GRID_USABLE_H=$(( lines - TOP_LINES - BOTTOM_LINES ))
   (( usable_w < 1 )) && usable_w=1
-  (( usable_h < 1 )) && usable_h=1
+  (( GRID_USABLE_H < 0 )) && GRID_USABLE_H=0
 
   step_w=$(( CELL_W + GAP_W ))
   step_h=$(( CELL_H + GAP_H ))
   (( step_w < 1 )) && step_w=1
+  # Default spacing may contract by one row. Explicit cell heights and gaps
+  # retain their configured minimum; never shrink the actual preview.
+  if [[ "${WALLPICKER_CELL_H:-0}" == 0 ]]; then
+    step_h=$(( THUMB_CH_H + 2 + GAP_H ))
+  fi
   (( step_h < 1 )) && step_h=1
 
   GRID_COLS=$(( usable_w / step_w ))
-  GRID_ROWS=$(( usable_h / step_h ))
+  GRID_ROWS=$(( GRID_USABLE_H / step_h ))
   (( GRID_COLS < 1 )) && GRID_COLS=1
   (( GRID_ROWS < 1 )) && GRID_ROWS=1
+
+  # Spread the spare rows evenly, including the gap before the fixed footer.
+  GRID_ROW_Y=()
+  for (( gr = 0; gr < GRID_ROWS; gr++ )); do
+    GRID_ROW_Y[gr]=$(( TOP_LINES + 1 + gr * GRID_USABLE_H / GRID_ROWS ))
+  done
 
   PAGE_SIZE=$(( GRID_COLS * GRID_ROWS ))
   (( PAGE_SIZE < 1 )) && PAGE_SIZE=1
@@ -3163,63 +3182,215 @@ page_start_for_sel() {
 }
 
 render_tile_x() { printf '%d' $(( 1 + $1 * (CELL_W + GAP_W) )); }
-render_tile_y() { printf '%d' $(( TOP_LINES + 1 + $1 * (CELL_H + GAP_H) )); }
+render_tile_y() { printf '%d' "${GRID_ROW_Y[$1]}"; }
+
+# Standard text glyphs, not private-use Nerd Font characters. Fall back to
+# plain labels in non-UTF-8 locales. Set the caller's local prefix variable.
+ui_action_icon() {
+  local glyph=""
+  if [[ "${WALLPICKER_ICONS:-unicode}" == nerd ]]; then
+    # Nerd Fonts Font Awesome glyphs. Use the Mono font variant for one-cell icons.
+    case "$2" in
+      '?') glyph=$'\uf0c9' ;; # bars
+      ' ') glyph=$'\uf00c' ;; # check
+      q) glyph=$'\uf08b' ;; # sign out
+      $'\e') glyph=$'\uf112' ;; # reply
+      h|$'\e[D') glyph=$'\uf060' ;;
+      k|$'\e[A') glyph=$'\uf062' ;;
+      j|$'\e[B') glyph=$'\uf063' ;;
+      l|$'\e[C') glyph=$'\uf061' ;;
+      f) glyph=$'\uf002' ;; # search
+      e) glyph=$'\uf0b0' ;; # filter
+      R) glyph=$'\uf021' ;; # refresh
+      b) glyph=$'\uf013' ;; # cog
+      m) glyph=$'\uf108' ;; # desktop
+      r) glyph=$'\uf074' ;; # shuffle
+      c) glyph=$'\uf00d' ;; # clear search
+      x) glyph=$'\uf1f8' ;; # trash
+      D) glyph=$'\uf07b' ;; # folder
+      o) glyph=$'\uf07c' ;; # open folder
+      n) glyph=$'\uf149' ;; # level down
+      z) glyph=$'\uf065' ;; # expand
+      t) glyph=$'\uf0ec' ;; # exchange
+      d) glyph=$'\uf017' ;; # clock
+      p) glyph=$'\uf0e4' ;; # tachometer
+      i) glyph=$'\uf1de' ;; # sliders
+      P) glyph=$'\uf03e' ;; # picture
+      E) glyph=$'\uf120' ;; # terminal
+      v) glyph=$'\uf05a' ;; # info
+      $'\e[5~') glyph=$'\uf102' ;;
+      $'\e[6~') glyph=$'\uf103' ;;
+      $'\e[H') glyph=$'\uf048' ;;
+      $'\e[F') glyph=$'\uf051' ;;
+    esac
+  fi
+  # Unicode is the default and also the fallback for non-UTF-8 locales.
+  if (( ${#glyph} != 1 )); then
+    case "$2" in
+    '?') glyph='≡' ;;
+    ' ') glyph='✓' ;;
+    q) glyph='×' ;;
+    $'\e') glyph='↩' ;;
+    h|$'\e[D') glyph='←' ;;
+    k|$'\e[A') glyph='↑' ;;
+    j|$'\e[B') glyph='↓' ;;
+    l|$'\e[C') glyph='→' ;;
+    f) glyph='⌕' ;;
+    e) glyph='◇' ;;
+    R) glyph='↻' ;;
+    b) glyph='⚙' ;;
+    m) glyph='▣' ;;
+    r) glyph='⤨' ;;
+    c|x) glyph='×' ;;
+    D|o) glyph='▱' ;;
+    n) glyph='↳' ;;
+    z) glyph='⤢' ;;
+    t) glyph='⇄' ;;
+    d) glyph='◷' ;;
+    p) glyph='▥' ;;
+    i) glyph='≈' ;;
+    P) glyph='▣' ;;
+    E) glyph='›' ;;
+    v) glyph='ⓘ' ;;
+    $'\e[5~') glyph='⇞' ;;
+    $'\e[6~') glyph='⇟' ;;
+    $'\e[H') glyph='⇤' ;;
+    $'\e[F') glyph='⇥' ;;
+    esac
+  fi
+  if (( ${#glyph} == 1 )); then printf -v "$1" '%s ' "$glyph"; else printf -v "$1" '%s' ''; fi
+}
+
+# Keep keyboard hints separate from descriptions, including non-printing keys.
+ui_action_hint() {
+  local shortcut="$2"
+  case "$shortcut" in
+    '') shortcut='' ;;
+    ' ') shortcut=Space ;;
+    $'\e') shortcut='b/Esc' ;;
+    $'\e[5~') shortcut=PgUp ;;
+    $'\e[6~') shortcut=PgDn ;;
+    $'\e[H') shortcut=Home ;;
+    $'\e[F') shortcut=End ;;
+  esac
+  printf -v "$1" '%s' "$shortcut"
+}
+
+# Render a row of key/label pairs and record only the visible clickable spans.
+# Empty keys denote informational text; fit mode omits buttons that cannot fit.
+ui_action_row() {
+  local row="$1" limit="$2" mode="$3" col=2 region key label width remaining prefix hint suffix
+  local ascii='^[ -~]*$'
+  shift 3
+  for region in "${!UI_HIT_REGIONS[@]}"; do
+    if [[ "$region" == "$row:"* ]]; then unset 'UI_HIT_REGIONS[$region]'; fi
+  done
+  ui_goto "$row" 1; ui_clear_line
+  while (( $# >= 2 && col <= limit )); do
+    key="$1"; label="$2"; shift 2
+    label="${label//[[:cntrl:]]/ }"
+    ui_action_icon prefix "$key"
+    ui_action_hint hint "$key"
+    suffix=""
+    if [[ -n "$hint" ]]; then
+      label="$prefix$label"
+      label="${label%"${label##*[![:space:]]}"}"
+      suffix=" $hint"
+    fi
+    # Reserve the shortcut's full width before clipping the description.
+    remaining=$(( limit - col + 1 - ${#suffix} ))
+    (( remaining > 0 )) || continue
+    width=${#label}
+    if [[ ! "$label" =~ $ascii ]]; then
+      width="$(printf '%s' "$label" | wc -L)"
+    fi
+    if (( width > remaining )); then
+      [[ "$mode" == "clip" ]] || continue
+      # Dynamic text is last in its row. Limit by terminal cells, not bytes.
+      label="${label:0:remaining}"
+      width=${#label}
+      if [[ ! "$label" =~ $ascii ]]; then
+        width="$(printf '%s' "$label" | wc -L)"
+        while (( width > remaining )); do
+          label="${label%?}"
+          width="$(printf '%s' "$label" | wc -L)"
+        done
+      fi
+    fi
+    (( width > 0 )) || continue
+    ui_goto "$row" "$col"
+    if [[ -n "$key" ]]; then
+      # Use the terminal palette's cyan only for the glyph, not its label.
+      if [[ -n "$prefix" && "$label" == "${prefix% }"* ]]; then
+        printf '\e[36m%s\e[39m' "${prefix% }"
+        label="${label:1}"
+      fi
+      printf '\e[2m%s\e[0m\e[1m%s\e[0m' "$label" "$suffix"
+      width=$(( width + ${#suffix} ))
+      UI_HIT_REGIONS["$row:$col:$(( col + width - 1 ))"]="$key"
+    else
+      printf '%s' "$label"
+    fi
+    col=$(( col + width + 2 ))
+  done
+  return 0
+}
+
+ui_action_at() {
+  local row="$1" col="$2" region hit_row left right
+  for region in "${!UI_HIT_REGIONS[@]}"; do
+    IFS=: read -r hit_row left right <<< "$region"
+    if (( row == hit_row && col >= left && col <= right )); then
+      printf '%s' "${UI_HIT_REGIONS[$region]}"
+      return 0
+    fi
+  done
+  return 1
+}
 
 draw_status_bars() {
-  local cols selected_idx status_tail backend_name swww_name
+  local cols selected_idx=0 page=0 pages=0 count total status_tail recursive_label header
   cols="$(term_cols)"
-  if (( ${#FILES[@]} > 0 )); then selected_idx=$(( SEL + 1 )); else selected_idx=0; fi
-  if (( SELECT_ONLY == 1 )); then
-    backend_name="selection-only"
-    swww_name=""
-  else
-    backend_name="$(backend_label)"
-    swww_name="$(swww_family_label)"
+  cols=$(( cols > 1 ? cols - 1 : 1 ))
+  count=${#FILES[@]}
+  total=${#ALL_FILES[@]}
+  if (( count > 0 )); then
+    selected_idx=$(( SEL + 1 ))
+    page=$(( SEL / PAGE_SIZE + 1 ))
+    pages=$(( (count + PAGE_SIZE - 1) / PAGE_SIZE ))
   fi
-
-  ui_goto 1 1; ui_clear_line; ui_bold
+  recursive_label="Off"
+  if (( RECURSIVE == 1 )); then recursive_label="On"; fi
+  header="${APP_NAME} | ${selected_idx}/${count} (${total} total) | Page ${page}/${pages}"
   if (( SELECT_ONLY == 1 )); then
-    printf '%-*.*s' "$cols" "$cols" " ${APP_NAME} selection-only encoder=${SIXEL_ENCODER_LABEL} "
+    ui_action_row 1 "$cols" clip '' "$header | selection-only | Preview: $SIXEL_ENCODER_LABEL"
   else
-    printf '%-*.*s' "$cols" "$cols" " ${APP_NAME} backend=${backend_name} display=${DISPLAY_TARGET} encoder=${SIXEL_ENCODER_LABEL} "
+    ui_action_row 1 "$cols" clip '' "$header" b "Backend: $(backend_label)" m "Display: $DISPLAY_TARGET"
   fi
-  ui_color_reset
-
-  ui_goto 2 1; ui_clear_line
-  printf '%-*.*s' "$cols" "$cols"     " dir=$(short_path "$WALL_DIR" 60) recursive=${RECURSIVE} type=${FILTER_KIND} find='$(sanitize_text "$FILTER_QUERY")' "
-
-  ui_goto 3 1; ui_clear_line; ui_dim
-  if (( SELECT_ONLY == 1 )); then
-    printf '%-*.*s' "$cols" "$cols" " Choose an image with click, Space, or Enter. Escape/q cancels. "
-  else
-    printf '%-*.*s' "$cols" "$cols" " ${swww_name}: resize=${SWWW_RESIZE} trans=${SWWW_TRANSITION_TYPE} dur=${SWWW_TRANSITION_DURATION}s fps=${SWWW_TRANSITION_FPS} interp=${SWWW_FILTER} | hyprpaper: ${HYPERPAPER_MODE} | mpvpaper: mp4 | post-exec: $(post_exec_label) "
-  fi
-  ui_color_reset
+  ui_action_row 2 "$cols" clip D "Folder: $(short_path "$WALL_DIR" "$(( cols > 10 ? cols - 10 : 3 ))")"
+  ui_action_row 3 "$cols" clip e "Type: $FILTER_KIND" n "Subfolders: $recursive_label" f "Find: ${FILTER_QUERY:-(none)}"
 
   status_tail="$(sanitize_text "$STATUS_MSG")"
   if [[ -n "$LAST_ENCODER_ERR" && ( "${WALLPICKER_DEBUG}" == "1" || "${PREVIEW_MODE}" == "kitty" ) ]]; then
-    status_tail+=" | encerr=$(sanitize_text "$LAST_ENCODER_ERR")"
+    status_tail+=" | Encoder: $(sanitize_text "$LAST_ENCODER_ERR")"
   fi
-
   ui_goto 4 1; ui_clear_line; ui_dim
-  printf '%-*.*s' "$cols" "$cols"     " selected=${selected_idx} status=${status_tail} "
+  printf '%-*.*s' "$cols" "$cols" " Status: ${status_tail} | Preview: ${SIXEL_ENCODER_LABEL}"
   ui_color_reset
 }
 
 draw_empty_grid() {
-  local cols lines width mid row
+  local cols lines width mid detail
   cols="$(term_cols)"
   lines="$(term_lines)"
   width=$(( cols - 4 )); (( width < 1 )) && width=1
   mid=$(( (TOP_LINES + lines - BOTTOM_LINES) / 2 ))
-
+  detail="No wallpapers found. D change folder | R refresh"
+  if (( ${#ALL_FILES[@]} > 0 )); then
+    detail="No matches. c clear search | e change type"
+  fi
   ui_goto "$mid" 3; ui_clear_line; ui_dim
-  printf '%-*.*s' "$width" "$width" "No wallpapers found. Press R to refresh or q to quit."
-  ui_color_reset
-
-  row=$(( lines - 2 ))
-  ui_goto "$row" 1; ui_clear_line; ui_dim
-  printf '%-*.*s' "$cols" "$cols" "keys: q quit | R refresh | f find | e choose type | b choose backend | m/M choose display | o open dir"
+  printf '%-*.*s' "$width" "$width" "$detail"
   ui_color_reset
 }
 
@@ -3227,15 +3398,58 @@ clear_tile_region() {
   local gr="$1" gc="$2" x y r
   x="$(render_tile_x "$gc")"
   y="$(render_tile_y "$gr")"
-  for (( r = 0; r < CELL_H; r++ )); do
+  # Only clear the tile's own preview and label; spacing belongs to the grid.
+  for (( r = 0; r < THUMB_CH_H + 1; r++ )); do
     ui_goto $(( y + r )) "$x"
     printf '%-*s' "$CELL_W" ''
   done
 }
 
+draw_tile_labels() {
+  local abs_idx="$1" page_start="$2" rel x y p base ext marker=' '
+  local label name_width label_width ascii='^[ -~]*$'
+  rel=$(( abs_idx - page_start ))
+  x="$(render_tile_x "$(( rel % GRID_COLS ))")"
+  y="$(render_tile_y "$(( rel / GRID_COLS ))")"
+  p="${FILES[$abs_idx]}"
+  base="${p##*/}"
+  ext="${base##*.}"
+  ext="${ext^^}"
+  base="${base%.*}"
+  if (( abs_idx == SEL )); then marker='>'; fi
+
+  # Keep the complete format visible at the right edge of the tile.
+  # Clip the name by terminal cells, not bytes, and avoid repeating the suffix.
+  name_width=$(( CELL_W - ${#ext} - 1 ))
+  if (( name_width < 1 )); then
+    ext=""
+    name_width=$CELL_W
+  fi
+  label="$marker $(( abs_idx + 1 )). $base"
+  label="${label//[[:cntrl:]]/ }"
+  label="${label:0:name_width}"
+  label_width=${#label}
+  if [[ ! "$label" =~ $ascii ]]; then
+    label_width="$(printf '%s' "$label" | wc -L)"
+    while (( label_width > name_width )); do
+      label="${label%?}"
+      label_width="$(printf '%s' "$label" | wc -L)"
+    done
+  fi
+
+  ui_goto "$(( y + THUMB_CH_H ))" "$x"
+  if (( abs_idx == SEL )); then ui_rev; fi
+  printf '%s%*s' "$label" "$(( name_width - label_width ))" ''
+  if [[ -n "$ext" ]]; then
+    if (( abs_idx != SEL )); then ui_dim; fi
+    printf ' %s' "$ext"
+  fi
+  ui_color_reset
+}
+
 draw_tile() {
   local abs_idx="$1" page_start="$2"
-  local rel gr gc x y p assets png six base name_line idx_line label_row1 label_row2
+  local rel gr gc x y p assets png six
   local -a thumb_paths=()
 
   rel=$(( abs_idx - page_start ))
@@ -3243,16 +3457,7 @@ draw_tile() {
   gc=$(( rel % GRID_COLS ))
   x="$(render_tile_x "$gc")"
   y="$(render_tile_y "$gr")"
-
   p="${FILES[$abs_idx]}"
-  base="$(basename -- "$p")"
-  name_line="$(pad_trunc "$(printf '%02d. %s' "$((abs_idx + 1))" "$base")" "$CELL_W")"
-  idx_line="$(pad_trunc "[$((abs_idx + 1))]" "$CELL_W")"
-
-  # Put labels directly under the preview area.
-  label_row1=$(( y + THUMB_CH_H ))
-  label_row2=$(( y + THUMB_CH_H + 1 ))
-
   clear_tile_region "$gr" "$gc"
 
   assets=""
@@ -3288,39 +3493,46 @@ draw_tile() {
     ui_color_reset
   fi
 
-  ui_goto "$label_row1" "$x"
-  if (( abs_idx == SEL )); then
-    ui_rev
-    printf '%-*.*s' "$CELL_W" "$CELL_W" "$name_line"
-    ui_color_reset
-  else
-    printf '%-*.*s' "$CELL_W" "$CELL_W" "$name_line"
-  fi
-
-  ui_goto "$label_row2" "$x"
-  ui_dim
-  printf '%-*.*s' "$CELL_W" "$CELL_W" "$idx_line"
-  ui_color_reset
+  draw_tile_labels "$abs_idx" "$page_start"
 }
 
 draw_help() {
-  local cols lines row1 row2
+  local cols lines key region found missing=0
+  local -a primary secondary required
   cols="$(term_cols)"
+  cols=$(( cols > 1 ? cols - 1 : 1 ))
   lines="$(term_lines)"
-  row1=$(( lines - 2 ))
-  row2=$(( lines - 1 ))
 
-  ui_goto "$row1" 1; ui_clear_line; ui_dim
-  printf '%-*.*s' "$cols" "$cols"     " arrows/hjkl move | wheel scroll | mouse click apply | SPACE apply | r random | f find | c clear | R refresh "
-  ui_color_reset
-
-  ui_goto "$row2" 1; ui_clear_line; ui_dim
-  printf '%-*.*s' "$cols" "$cols"     " q quit | v version | D dir | n recurse | e type menu | b backend menu | m/M display menu | E post-exec | z resize | t trans | d dur | p fps | i interp "
-  ui_color_reset
+  # Click a thumbnail to apply/select. Keep browsing and settings directly
+  # accessible; reserve More only for windows that cannot show every action.
+  primary=(q 'Quit' h 'Left' k 'Up' j 'Down' l 'Right'
+           $'\e[5~' '' $'\e[6~' '' $'\e[H' '' $'\e[F' ''
+           R 'Refresh' c 'Clear')
+  secondary=(o 'Open' x 'Cache' v 'Version')
+  required=(D e n f q h k j l $'\e[5~' $'\e[6~' $'\e[H' $'\e[F' R c o x v)
+  if (( SELECT_ONLY == 0 )); then
+    primary+=(r 'Random')
+    secondary+=(z 'Resize' t 'Transition' d 'Duration' p 'FPS'
+                i 'Filter' P 'Mode' E 'Hook')
+    required+=(b m r z t d p i P E)
+  fi
+  ui_action_row "$(( lines - 2 ))" "$cols" fit "${primary[@]}"
+  ui_action_row "$(( lines - 1 ))" "$cols" fit "${secondary[@]}"
+  for key in "${required[@]}"; do
+    found=0
+    for region in "${!UI_HIT_REGIONS[@]}"; do
+      if [[ "${UI_HIT_REGIONS[$region]}" == "$key" ]]; then found=1; break; fi
+    done
+    if (( found == 0 )); then missing=1; break; fi
+  done
+  if (( missing == 1 )); then
+    ui_action_row "$(( lines - 2 ))" "$cols" fit '?' 'More' "${primary[@]}"
+  fi
+  return 0
 }
 
 draw_full_ui() {
-  local page_start page_end last i
+  local page_start page_end last i saved_status="$STATUS_MSG"
   calc_grid
   if [[ "${PREVIEW_MODE}" == "kitty" ]]; then kitty_clear_images; fi
 
@@ -3332,6 +3544,20 @@ draw_full_ui() {
     draw_help
     LAST_GRID_COLS=$GRID_COLS
     LAST_GRID_ROWS=$GRID_ROWS
+    LAST_GRID_USABLE_H=$GRID_USABLE_H
+    NEED_FULL_REDRAW=0
+    return 0
+  fi
+
+  # A very short terminal cannot safely contain a complete preview and label.
+  if (( GRID_USABLE_H < THUMB_CH_H + 2 )); then
+    if (( GRID_USABLE_H > 0 )); then
+      ui_action_row "$(( TOP_LINES + 1 ))" "$(( $(term_cols) - 1 ))" clip '' "Enlarge terminal to see previews"
+    fi
+    draw_help
+    LAST_GRID_COLS=$GRID_COLS
+    LAST_GRID_ROWS=$GRID_ROWS
+    LAST_GRID_USABLE_H=$GRID_USABLE_H
     NEED_FULL_REDRAW=0
     return 0
   fi
@@ -3390,13 +3616,12 @@ draw_full_ui() {
     if (( warm_total > 0 )); then
       # Progress bar/status overlay writes text into the grid area.
       # Fully clear and redraw headers before thumbnails to prevent leftover # artifacts.
+      STATUS_MSG="$saved_status"
       ui_clear
       draw_status_bars
     fi
 
   fi
-
-  msg "Found ${#ALL_FILES[@]} wallpapers"
 
   for (( i = page_start; i <= page_end; i++ )); do
     draw_tile "$i" "$page_start"
@@ -3405,17 +3630,22 @@ draw_full_ui() {
   draw_help
   LAST_GRID_COLS=$GRID_COLS
   LAST_GRID_ROWS=$GRID_ROWS
+  LAST_GRID_USABLE_H=$GRID_USABLE_H
   NEED_FULL_REDRAW=0
 }
 
 redraw_after_navigation() {
   local prev_sel="$1" prev_page new_page
+  if (( NEED_FULL_REDRAW == 1 )); then
+    draw_full_ui
+    return 0
+  fi
   calc_grid
 
   new_page="$(page_start_for_sel)"
   prev_page=$(( (prev_sel / PAGE_SIZE) * PAGE_SIZE ))
 
-  if (( GRID_COLS != LAST_GRID_COLS || GRID_ROWS != LAST_GRID_ROWS )); then
+  if (( GRID_COLS != LAST_GRID_COLS || GRID_ROWS != LAST_GRID_ROWS || GRID_USABLE_H != LAST_GRID_USABLE_H || GRID_USABLE_H < THUMB_CH_H + 2 )); then
     NEED_FULL_REDRAW=1
     draw_full_ui
     return 0
@@ -3430,16 +3660,17 @@ redraw_after_navigation() {
   draw_status_bars
   if (( ${#FILES[@]} > 0 )); then
     if (( prev_sel >= 0 && prev_sel < ${#FILES[@]} )); then
-      draw_tile "$prev_sel" "$new_page"
+      draw_tile_labels "$prev_sel" "$new_page"
     fi
     if (( SEL >= 0 && SEL < ${#FILES[@]} && SEL != prev_sel )); then
-      draw_tile "$SEL" "$new_page"
+      draw_tile_labels "$SEL" "$new_page"
     fi
   fi
 
   draw_help
   LAST_GRID_COLS=$GRID_COLS
   LAST_GRID_ROWS=$GRID_ROWS
+  LAST_GRID_USABLE_H=$GRID_USABLE_H
   NEED_FULL_REDRAW=0
 }
 
@@ -3461,7 +3692,7 @@ mouse_disable() {
 
 mouse_tile_index_at() {
   local row="$1" col="$2"
-  local x0 y0 relx rely step_w step_h gc gr offx offy idx page_start
+  local x0 relx step_w gc gr offx offy idx page_start
 
   if (( ${#FILES[@]} == 0 )); then
     return 1
@@ -3470,31 +3701,25 @@ mouse_tile_index_at() {
   # Ensure grid geometry is current.
   calc_grid
 
-  x0="$(render_tile_x 0)"
-  y0="$(render_tile_y 0)"
+  (( GRID_USABLE_H >= THUMB_CH_H + 2 )) || return 1
+  (( row > TOP_LINES && row <= TOP_LINES + GRID_USABLE_H )) || return 1
 
+  x0="$(render_tile_x 0)"
   relx=$(( col - x0 ))
-  rely=$(( row - y0 ))
-  (( relx < 0 || rely < 0 )) && return 1
+  (( relx < 0 )) && return 1
 
   step_w=$(( CELL_W + GAP_W ))
-  step_h=$(( CELL_H + GAP_H ))
   (( step_w < 1 )) && step_w=1
-  (( step_h < 1 )) && step_h=1
-
   gc=$(( relx / step_w ))
-  gr=$(( rely / step_h ))
   offx=$(( relx % step_w ))
-  offy=$(( rely % step_h ))
+  (( gc < 0 || gc >= GRID_COLS || offx >= CELL_W )) && return 1
 
-  (( gc < 0 || gc >= GRID_COLS )) && return 1
-  (( gr < 0 || gr >= GRID_ROWS )) && return 1
-
-  # Clickable horizontal region = preview/label width only.
-  (( offx >= THUMB_CH_W )) && return 1
-
-  # Clickable vertical region = preview + 2 label rows.
-  (( offy > THUMB_CH_H + 2 )) && return 1
+  # Use the same row positions as the renderer, rejecting all spacer rows.
+  for (( gr = 0; gr < GRID_ROWS; gr++ )); do
+    offy=$(( row - GRID_ROW_Y[gr] ))
+    if (( offy >= 0 && offy < THUMB_CH_H + 1 )); then break; fi
+  done
+  (( gr < GRID_ROWS )) || return 1
 
   page_start="$(page_start_for_sel)"
   idx=$(( page_start + gr * GRID_COLS + gc ))
@@ -3509,6 +3734,7 @@ handle_mouse_event() {
   local code x y kind btn prev_sel idx
   local re=$'^\e\[<([0-9]+);([0-9]+);([0-9]+)([Mm])$'
 
+  MOUSE_ACTION_KEY=""
   [[ "${WALLPICKER_MOUSE:-1}" == "1" ]] || return 1
   [[ "$seq" =~ $re ]] || return 1
 
@@ -3517,8 +3743,10 @@ handle_mouse_event() {
   y="${BASH_REMATCH[3]}"
   kind="${BASH_REMATCH[4]}"
 
-  # Ignore releases; treat as handled so they do not spam key debug.
+  # Ignore releases and stale coordinates during a resize.
   [[ "$kind" == "M" ]] || return 0
+  detect_term_resize || true
+  (( RESIZE_PENDING == 0 && NEED_FULL_REDRAW == 0 )) || return 0
 
   # Wheel support optional (default on; set WALLPICKER_MOUSE_WHEEL=0 to disable).
   if (( (code & 64) != 0 )); then
@@ -3550,6 +3778,10 @@ handle_mouse_event() {
   btn=$(( code & 3 ))
   (( btn == 0 )) || return 0
 
+  if MOUSE_ACTION_KEY="$(ui_action_at "$y" "$x")"; then return 0; fi
+  MOUSE_ACTION_KEY=""
+  # Never interpret header/footer whitespace as a wallpaper click.
+  (( y > TOP_LINES && y <= TERM_LINES_LAST - BOTTOM_LINES )) || return 0
   idx="$(mouse_tile_index_at "$y" "$x" || true)"
   [[ -n "$idx" ]] || return 0
 
@@ -3659,29 +3891,56 @@ read_key() {
   return 0
 }
 
+# Stop reporting before switching to cooked mode. A mouse release may already
+# be queued when a click opens a prompt; discard that burst while still raw.
+discard_prompt_input() {
+  local junk i
+  for (( i = 0; i < 256; i++ )); do
+    IFS= read -rsn1 -t 0.025 junk || return 0
+  done
+  return 1
+}
+
 prompt_line() {
-  local prompt="$1" current="${2:-}" input lines
+  local prompt="$1" current="${2:-}" input="" lines rc=0
   lines="$(term_lines)"
 
-  tty_raw_off
-  printf '\e[?25h' >&2
-  ui_goto "$lines" 1 >&2
+  mouse_disable >&2
+  if discard_prompt_input; then
+    tty_raw_off
+    printf '\e[?25h' >&2
+    ui_goto "$lines" 1 >&2
+    ui_clear_line >&2
+    printf '%s' "$prompt" >&2
+    IFS= read -r input || rc=1
+    # Do not let a late escape sequence become a path, search or shell hook.
+    if [[ "${input//$'\t'/}" =~ [[:cntrl:]] ]]; then rc=1; fi
+  else
+    rc=1
+  fi
+
+  tty_raw_on
+  ui_goto "$(term_lines)" 1 >&2
   ui_clear_line >&2
-  printf '%s' "$prompt" >&2
-  IFS= read -r input || input="$current"
-  input="${input//$'\r'/}"
+  printf '\e[?25l' >&2
+  mouse_enable >&2
+  (( rc == 0 )) || return 1
   input="${input#"${input%%[![:space:]]*}"}"
   input="${input%"${input##*[![:space:]]}"}"
-  printf '\e[?25l' >&2
-  tty_raw_on
   printf '%s' "$input"
 }
 
-draw_monitor_layout() {
-  local selected="$1" start_row="$2" max_height="$3"
-  local cols diagram_width diagram_height min_x=0 min_y=0 max_x=0 max_y=0
-  local geometry x y width height i count=0 first=1 total_width total_height
-  local sx sy ex ey box_width box_height row border label label_width
+# Project compositor logical coordinates into terminal cells using one scale.
+# Quantize shared edges identically; never enlarge individual monitor boxes.
+# If a layout is too small or overlaps (e.g. mirroring), use the numbered list.
+calculate_monitor_layout() {
+  local start_row="$1" max_height="$2" cols="$3"
+  local min_x=0 min_y=0 max_x=0 max_y=0 first=1
+  local i j geometry x y width height total_width total_height
+  local cell_w="${CHAR_PX_W:-8}" cell_h="${CHAR_PX_H:-16}"
+  local max_width scale_num scale_den diagram_width diagram_height origin
+  local sx sy ex ey
+  local -a indices=() left=() right=() top=() bottom=()
 
   OPTION_MENU_LAYOUT_BOTTOM=$(( start_row - 1 ))
   OPTION_MENU_LAYOUT_HIT_INDEX=()
@@ -3690,6 +3949,9 @@ draw_monitor_layout() {
   OPTION_MENU_LAYOUT_HIT_COL_START=()
   OPTION_MENU_LAYOUT_HIT_COL_END=()
   (( DISPLAY_LAYOUT_AVAILABLE == 1 )) || return 1
+  max_width=$(( cols - 4 ))
+  (( max_width >= 5 && max_height >= 3 )) || return 1
+  (( cell_w > 0 && cell_h > 0 )) || return 1
 
   for i in "${!DISPLAY_CHOICES[@]}"; do
     geometry="${DISPLAY_GEOMETRIES[$i]:-}"
@@ -3697,12 +3959,10 @@ draw_monitor_layout() {
     IFS=: read -r x y width height <<<"$geometry"
     [[ "$x" =~ ^-?[0-9]+$ && "$y" =~ ^-?[0-9]+$ && "$width" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ ]] || continue
     (( width > 0 && height > 0 )) || continue
-
+    indices+=("$i")
     if (( first == 1 )); then
-      min_x=$x
-      min_y=$y
-      max_x=$(( x + width ))
-      max_y=$(( y + height ))
+      min_x=$x; min_y=$y
+      max_x=$(( x + width )); max_y=$(( y + height ))
       first=0
     else
       (( x < min_x )) && min_x=$x
@@ -3710,74 +3970,104 @@ draw_monitor_layout() {
       (( x + width > max_x )) && max_x=$(( x + width ))
       (( y + height > max_y )) && max_y=$(( y + height ))
     fi
-    count=$(( count + 1 ))
   done
-
-  (( count > 0 )) || return 1
+  (( ${#indices[@]} > 0 )) || return 1
   total_width=$(( max_x - min_x ))
   total_height=$(( max_y - min_y ))
-  (( total_width > 0 && total_height > 0 )) || return 1
 
-  cols="$(term_cols)"
-  diagram_width=$(( cols - 6 ))
-  (( diagram_width > 88 )) && diagram_width=88
-  (( diagram_width >= 18 )) || return 1
+  # Scale in physical terminal pixels, then convert to character cells.
+  # A typical cell is twice as tall as it is wide.
+  if (( max_width * cell_w * total_height <= max_height * cell_h * total_width )); then
+    scale_num=$(( max_width * cell_w )); scale_den=$total_width
+  else
+    scale_num=$(( max_height * cell_h )); scale_den=$total_height
+  fi
+  diagram_width=$(( total_width * scale_num / (scale_den * cell_w) ))
+  diagram_height=$(( total_height * scale_num / (scale_den * cell_h) ))
+  origin=$(( 1 + (cols - diagram_width) / 2 ))
 
-  diagram_height=$max_height
-  (( diagram_height > 7 )) && diagram_height=7
-  (( diagram_height >= 4 )) || return 1
+  for i in "${indices[@]}"; do
+    IFS=: read -r x y width height <<<"${DISPLAY_GEOMETRIES[$i]}"
+    sx=$(( origin + (x - min_x) * scale_num / (scale_den * cell_w) ))
+    ex=$(( origin + (x + width - min_x) * scale_num / (scale_den * cell_w) - 1 ))
+    sy=$(( start_row + (y - min_y) * scale_num / (scale_den * cell_h) ))
+    ey=$(( start_row + (y + height - min_y) * scale_num / (scale_den * cell_h) - 1 ))
+    (( ex - sx + 1 >= 5 && ey - sy + 1 >= 3 )) || return 1
+    for j in "${!left[@]}"; do
+      if (( sx <= right[j] && ex >= left[j] && sy <= bottom[j] && ey >= top[j] )); then
+        return 1
+      fi
+    done
+    left+=("$sx"); right+=("$ex"); top+=("$sy"); bottom+=("$ey")
+  done
+
+  OPTION_MENU_LAYOUT_HIT_INDEX=("${indices[@]}")
+  OPTION_MENU_LAYOUT_HIT_COL_START=("${left[@]}")
+  OPTION_MENU_LAYOUT_HIT_COL_END=("${right[@]}")
+  OPTION_MENU_LAYOUT_HIT_ROW_START=("${top[@]}")
+  OPTION_MENU_LAYOUT_HIT_ROW_END=("${bottom[@]}")
   OPTION_MENU_LAYOUT_BOTTOM=$(( start_row + diagram_height - 1 ))
+  return 0
+}
 
-  for i in "${!DISPLAY_CHOICES[@]}"; do
-    geometry="${DISPLAY_GEOMETRIES[$i]:-}"
-    [[ -n "$geometry" ]] || continue
-    IFS=: read -r x y width height <<<"$geometry"
-    [[ "$x" =~ ^-?[0-9]+$ && "$y" =~ ^-?[0-9]+$ && "$width" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ ]] || continue
-    (( width > 0 && height > 0 )) || continue
+draw_monitor_layout() {
+  local selected="$1" start_row="$2" max_height="$3"
+  local i j sx sy ex ey box_width box_height row border label label_width
+  local x y width height dimensions label_row focus
+  calculate_monitor_layout "$start_row" "$max_height" "$(term_cols)" || return 1
 
-    sx=$(( 3 + (x - min_x) * (diagram_width - 1) / total_width ))
-    ex=$(( 3 + (x + width - min_x) * (diagram_width - 1) / total_width ))
-    sy=$(( start_row + (y - min_y) * (diagram_height - 1) / total_height ))
-    ey=$(( start_row + (y + height - min_y) * (diagram_height - 1) / total_height ))
-
-    (( ex <= sx + 3 )) && ex=$(( sx + 4 ))
-    (( ey <= sy + 1 )) && ey=$(( sy + 2 ))
-    (( ex > cols - 2 )) && ex=$(( cols - 2 ))
-    (( ey > OPTION_MENU_LAYOUT_BOTTOM )) && ey=$OPTION_MENU_LAYOUT_BOTTOM
-
+  for j in "${!OPTION_MENU_LAYOUT_HIT_INDEX[@]}"; do
+    i="${OPTION_MENU_LAYOUT_HIT_INDEX[$j]}"
+    sx="${OPTION_MENU_LAYOUT_HIT_COL_START[$j]}"
+    ex="${OPTION_MENU_LAYOUT_HIT_COL_END[$j]}"
+    sy="${OPTION_MENU_LAYOUT_HIT_ROW_START[$j]}"
+    ey="${OPTION_MENU_LAYOUT_HIT_ROW_END[$j]}"
     box_width=$(( ex - sx + 1 ))
     box_height=$(( ey - sy + 1 ))
-    (( box_width >= 5 && box_height >= 3 )) || continue
-
-    OPTION_MENU_LAYOUT_HIT_INDEX+=("$i")
-    OPTION_MENU_LAYOUT_HIT_ROW_START+=("$sy")
-    OPTION_MENU_LAYOUT_HIT_ROW_END+=("$ey")
-    OPTION_MENU_LAYOUT_HIT_COL_START+=("$sx")
-    OPTION_MENU_LAYOUT_HIT_COL_END+=("$ex")
-
     printf -v border '%*s' "$(( box_width - 2 ))" ''
     border="${border// /-}"
+
+    if [[ "$selected" == "All displays" || "${DISPLAY_CHOICES[$i]}" == "$selected" ]]; then
+      printf '\e[36m'
+    else
+      ui_dim
+    fi
     ui_goto "$sy" "$sx"
     printf '+%s+' "$border"
     for (( row = sy + 1; row < ey; row++ )); do
-      ui_goto "$row" "$sx"
-      printf '|'
-      ui_goto "$row" "$ex"
-      printf '|'
+      ui_goto "$row" "$sx"; printf '|'
+      ui_goto "$row" "$ex"; printf '|'
     done
     ui_goto "$ey" "$sx"
     printf '+%s+' "$border"
+    ui_color_reset
 
-    label="$(( i + 1 )). ${DISPLAY_CHOICES[$i]}"
+    label="${DISPLAY_CHOICES[$i]}"
+    if (( i < 9 )); then label="$(( i + 1 )). $label"
+    elif (( i == 9 )); then label="0. $label"
+    fi
     label_width=$(( box_width - 2 ))
-    label="$(pad_trunc "$label" "$label_width")"
-    ui_goto "$(( sy + 1 ))" "$(( sx + 1 ))"
-    if [[ "${DISPLAY_CHOICES[$i]}" == "$selected" ]]; then
-      ui_rev
-      printf '%s' "$label"
-      ui_color_reset
-    else
-      printf '%s' "$label"
+    if (( ${#label} > label_width )); then
+      # Retain the numeric shortcut for small boxes; the list has the full name.
+      label="${label:0:label_width}"
+    fi
+    label_row=$(( sy + box_height / 2 ))
+    IFS=: read -r x y width height <<<"${DISPLAY_GEOMETRIES[$i]}"
+    dimensions="${width}x${height}"
+    if (( box_height >= 4 && ${#dimensions} <= label_width )); then
+      label_row=$(( sy + (box_height - 1) / 2 ))
+    fi
+    ui_goto "$label_row" "$(( sx + 1 + (label_width - ${#label}) / 2 ))"
+    if [[ "${DISPLAY_CHOICES[$i]}" == "$selected" ]]; then ui_rev; else ui_bold; fi
+    printf '%s' "$label"
+    ui_color_reset
+    if (( box_height >= 4 && ${#dimensions} <= label_width )); then
+      ui_goto "$(( label_row + 1 ))" "$(( sx + 1 + (label_width - ${#dimensions}) / 2 ))"
+      ui_dim; printf '%s' "$dimensions"; ui_color_reset
+    fi
+    if (( box_height >= 7 && label_width >= 7 )) && [[ "${DISPLAY_CHOICES[$i]}" == "${DISPLAY_FOCUSED:-}" ]]; then
+      ui_goto "$(( label_row + 2 ))" "$(( sx + 1 + (label_width - 7) / 2 ))"
+      printf '\e[36m%s\e[0m' 'focused'
     fi
   done
 
@@ -3803,10 +4093,11 @@ option_menu_layout_index_at() {
 draw_option_menu() {
   local title="$1" current="$2" selected="$3" requested_top="$4"
   local values_name="$5" labels_name="$6" show_layout="${7:-0}"
+  local confirmation="${8:-}"
   local -n menu_values="$values_name"
   local -n menu_labels="$labels_name"
   local cols lines list_start available_rows count top end i row key_hint marker text width
-  local layout_height=0 subtitle
+  local layout_height=0 list_reserve subtitle prefix action_hint lead suffix text_width available_width
 
   cols="$(term_cols)"
   lines="$(term_lines)"
@@ -3821,10 +4112,14 @@ draw_option_menu() {
   printf '%-*.*s' "$width" "$width" "$title"
   ui_color_reset
 
-  if (( show_layout == 1 )); then
-    subtitle="Live outputs: ${DISPLAY_SOURCE:-names only}"
+  if [[ -n "$confirmation" ]]; then
+    subtitle="$confirmation"
+  elif (( show_layout == 1 )); then
+    subtitle="Live outputs: ${DISPLAY_SOURCE:-names only} | Current: $current"
+  elif [[ -z "$current" ]]; then
+    subtitle="Choose an action; shortcuts work in the browser"
   else
-    subtitle="Current: ${current}"
+    subtitle="Current: $current"
   fi
   ui_goto 3 3
   ui_clear_line
@@ -3833,11 +4128,25 @@ draw_option_menu() {
   ui_color_reset
 
   list_start=5
-  if (( show_layout == 1 && DISPLAY_LAYOUT_AVAILABLE == 1 && lines >= 18 )); then
-    layout_height=$(( lines - 12 ))
-    (( layout_height > 7 )) && layout_height=7
-    if draw_monitor_layout "${menu_values[$selected]}" 5 "$layout_height"; then
+  if (( show_layout == 1 )); then
+    # Clear previous hitboxes even when a resized window cannot fit a map.
+    OPTION_MENU_LAYOUT_HIT_INDEX=()
+    OPTION_MENU_LAYOUT_HIT_ROW_START=()
+    OPTION_MENU_LAYOUT_HIT_ROW_END=()
+    OPTION_MENU_LAYOUT_HIT_COL_START=()
+    OPTION_MENU_LAYOUT_HIT_COL_END=()
+    OPTION_MENU_LAYOUT_BOTTOM=4
+    list_reserve=$(( lines / 3 ))
+    (( list_reserve < 3 )) && list_reserve=3
+    (( list_reserve > count )) && list_reserve=$count
+    layout_height=$(( lines - 8 - list_reserve ))
+    if (( DISPLAY_LAYOUT_AVAILABLE == 1 )) &&
+        draw_monitor_layout "${menu_values[$selected]}" 5 "$layout_height"; then
       list_start=$(( OPTION_MENU_LAYOUT_BOTTOM + 2 ))
+    elif (( DISPLAY_LAYOUT_AVAILABLE == 1 )); then
+      ui_goto 3 3; ui_clear_line; ui_dim
+      printf '%-*.*s' "$width" "$width" "$subtitle | Diagram unavailable; use list"
+      ui_color_reset
     fi
   fi
 
@@ -3874,30 +4183,64 @@ draw_option_menu() {
       key_hint='-'
     fi
     marker=' '
-    [[ "${menu_values[$i]}" == "$current" ]] && marker='*'
-    text=" ${marker} [${key_hint}] ${menu_labels[$i]}"
+    [[ -n "$current" && "${menu_values[$i]}" == "$current" ]] && marker='*'
+    prefix=""
+    action_hint=""
+    if [[ -n "$confirmation" ]]; then
+      case "${menu_values[$i]}" in
+        yes) action_hint='y' ;;
+        no) action_hint='n' ;;
+      esac
+    elif [[ -z "$current" ]]; then
+      ui_action_icon prefix "${menu_values[$i]}"
+      ui_action_hint action_hint "${menu_values[$i]}"
+    fi
+    lead=" ${marker} ${key_hint}."
+    suffix=""
+    if [[ -n "$action_hint" ]]; then suffix=" $action_hint"; fi
+    text=" ${prefix}${menu_labels[$i]}"
+    text="${text//[[:cntrl:]]/ }"
     ui_goto "$row" 3
     ui_clear_line
-    if (( i == selected )); then
-      ui_rev
-      printf '%-*.*s' "$width" "$width" "$text"
-      ui_color_reset
-    else
-      printf '%-*.*s' "$width" "$width" "$text"
+    if (( i == selected )); then ui_rev; fi
+    printf '\e[1m%.*s\e[22m' "$width" "$lead"
+    available_width=$(( width - ${#lead} - ${#suffix} ))
+    if (( available_width > 0 )); then
+      text="${text:0:available_width}"
+      text_width=${#text}
+      local ascii='^[ -~]*$'
+      if [[ ! "$text" =~ $ascii ]]; then
+        text_width="$(printf '%s' "$text" | wc -L)"
+        while (( text_width > available_width )); do
+          text="${text%?}"
+          text_width="$(printf '%s' "$text" | wc -L)"
+        done
+      fi
+      if (( i != selected )); then
+        if [[ -n "$prefix" && "$text" == " ${prefix% }"* ]]; then
+          printf ' \e[36m%s\e[39m' "${prefix% }"
+          text="${text:2}"
+        fi
+        ui_dim
+      fi
+      printf '%s\e[22m' "$text"
+      if [[ -n "$suffix" ]]; then printf '\e[1m%s\e[22m' "$suffix"; fi
+      printf '%*s' "$(( available_width - text_width ))" ''
     fi
+    ui_color_reset
     row=$(( row + 1 ))
   done
 
-  ui_goto "$(( lines - 1 ))" 1
-  ui_clear_line
-  ui_dim
-  printf '%-*.*s' "$cols" "$cols" " arrows/jk move | 1-9/0 select | Enter/Space/click select | same key closes | Esc/q/Q cancel | * current "
-  ui_color_reset
+  ui_action_row "$(( lines - 2 ))" "$(( cols > 1 ? cols - 1 : 1 ))" fit \
+    $'\e' 'Back' ' ' 'Select' k 'Up' j 'Down'
+  ui_action_row "$(( lines - 1 ))" "$(( cols > 1 ? cols - 1 : 1 ))" fit \
+    $'\e[5~' '' $'\e[6~' '' $'\e[H' '' $'\e[F' '' \
+    '' '1-9/0 Quick select | * Current'
 }
 
 option_menu() {
   local title="$1" current="$2" values_name="$3" labels_name="$4" show_layout="${5:-0}"
-  local toggle_keys="${6:-}"
+  local toggle_keys="${6:-}" confirmation="${7:-}"
   local -n menu_values="$values_name"
   local -n menu_labels="$labels_name"
   local selected=0 top=0 key count i code x y kind btn idx old_cols old_lines
@@ -3924,7 +4267,7 @@ option_menu() {
 
   while true; do
     if (( redraw == 1 )); then
-      draw_option_menu "$title" "$current" "$selected" "$top" "$values_name" "$labels_name" "$show_layout"
+      draw_option_menu "$title" "$current" "$selected" "$top" "$values_name" "$labels_name" "$show_layout" "$confirmation"
       top=$OPTION_MENU_TOP
       redraw=0
     fi
@@ -3947,11 +4290,17 @@ option_menu() {
       y="${BASH_REMATCH[3]}"
       kind="${BASH_REMATCH[4]}"
       [[ "$kind" == "M" ]] || continue
+      new_cols="$(term_cols)"; new_lines="$(term_lines)"
+      if [[ "$new_cols" != "$old_cols" || "$new_lines" != "$old_lines" ]]; then
+        old_cols="$new_cols"; old_lines="$new_lines"; redraw=1
+        continue
+      fi
 
       if (( (code & 64) != 0 )); then
+        [[ "${WALLPICKER_MOUSE_WHEEL:-1}" == "1" ]] || continue
         case "$code" in
-          64) (( selected > 0 )) && selected=$(( selected - 1 )) ;;
-          65) (( selected + 1 < count )) && selected=$(( selected + 1 )) ;;
+          64) selected=$(( (selected + count - 1) % count )) ;;
+          65) selected=$(( (selected + 1) % count )) ;;
         esac
         redraw=1
         continue
@@ -3960,26 +4309,31 @@ option_menu() {
       btn=$(( code & 3 ))
       (( btn == 0 )) || continue
 
-      if (( show_layout == 1 )); then
-        idx="$(option_menu_layout_index_at "$y" "$x" || true)"
-        if [[ "$idx" =~ ^[0-9]+$ ]] && (( idx >= 0 && idx < count )); then
-          selected=$idx
-          OPTION_MENU_VALUE="${menu_values[$selected]}"
-          NEED_FULL_REDRAW=1
-          return 0
+      if key="$(ui_action_at "$y" "$x")"; then
+        # Footer buttons share the keyboard dispatch below.
+        :
+      else
+        if (( show_layout == 1 )); then
+          idx="$(option_menu_layout_index_at "$y" "$x" || true)"
+          if [[ "$idx" =~ ^[0-9]+$ ]] && (( idx >= 0 && idx < count )); then
+            selected=$idx
+            OPTION_MENU_VALUE="${menu_values[$selected]}"
+            NEED_FULL_REDRAW=1
+            return 0
+          fi
         fi
-      fi
 
-      if (( y >= OPTION_MENU_LIST_START && y <= OPTION_MENU_LIST_END && x >= 1 )); then
-        idx=$(( OPTION_MENU_TOP + y - OPTION_MENU_LIST_START ))
-        if (( idx >= 0 && idx < count )); then
-          selected=$idx
-          OPTION_MENU_VALUE="${menu_values[$selected]}"
-          NEED_FULL_REDRAW=1
-          return 0
+        if (( y >= OPTION_MENU_LIST_START && y <= OPTION_MENU_LIST_END && x >= 1 && x <= old_cols )); then
+          idx=$(( OPTION_MENU_TOP + y - OPTION_MENU_LIST_START ))
+          if (( idx >= 0 && idx < count )); then
+            selected=$idx
+            OPTION_MENU_VALUE="${menu_values[$selected]}"
+            NEED_FULL_REDRAW=1
+            return 0
+          fi
         fi
+        continue
       fi
-      continue
     fi
 
     if [[ -n "$toggle_keys" && ${#key} -eq 1 && "$toggle_keys" == *"$key"* ]]; then
@@ -3987,17 +4341,24 @@ option_menu() {
       return 1
     fi
 
+    if [[ -n "$confirmation" ]]; then
+      case "$key" in
+        y|Y) OPTION_MENU_VALUE=yes; NEED_FULL_REDRAW=1; return 0 ;;
+        n|N) OPTION_MENU_VALUE=no; NEED_FULL_REDRAW=1; return 0 ;;
+      esac
+    fi
+
     case "$key" in
-      $'\e'|q|Q)
+      $'\e'|b|B|q|Q)
         NEED_FULL_REDRAW=1
         return 1
         ;;
       $'\e[A'|k|$'\e[D'|h)
-        (( selected > 0 )) && selected=$(( selected - 1 ))
+        selected=$(( (selected + count - 1) % count ))
         redraw=1
         ;;
       $'\e[B'|j|$'\e[C'|l)
-        (( selected + 1 < count )) && selected=$(( selected + 1 ))
+        selected=$(( (selected + 1) % count ))
         redraw=1
         ;;
       $'\e[5~')
@@ -4043,19 +4404,48 @@ option_menu() {
 }
 
 move_sel_delta() {
-  local delta="$1"
+  local delta="$1" wrap="${2:-0}" last
   if (( ${#FILES[@]} == 0 )); then return 0; fi
-  SEL=$(( SEL + delta ))
-  SEL="$(clamp_int "$SEL" 0 "$(( ${#FILES[@]} - 1 ))")"
+  last=$(( ${#FILES[@]} - 1 ))
+  if (( wrap == 1 && delta < 0 && SEL == 0 )); then
+    SEL=$last
+  elif (( wrap == 1 && delta > 0 && SEL == last )); then
+    SEL=0
+  else
+    SEL="$(clamp_int "$(( SEL + delta ))" 0 "$last")"
+  fi
   update_focus_state || true
 }
 
 move_sel_grid() {
-  local dx="$1" dy="$2" new
-  if (( ${#FILES[@]} == 0 )); then return 0; fi
-  new=$(( SEL + dx + dy * GRID_COLS ))
-  SEL="$(clamp_int "$new" 0 "$(( ${#FILES[@]} - 1 ))")"
-  update_focus_state || true
+  local dx="$1" dy="$2"
+  move_sel_delta "$(( dx + dy * GRID_COLS ))" 1
+}
+
+choose_browser_command() {
+  local recursive_label="Off"
+  local -a values=() labels=()
+  if (( RECURSIVE == 1 )); then recursive_label="On"; fi
+  if (( SELECT_ONLY == 0 )); then
+    values+=(b m)
+    labels+=("Backend: $(backend_label)" "Display: $DISPLAY_TARGET")
+  fi
+  values+=(f c e D n R o)
+  labels+=("Find: ${FILTER_QUERY:-(none)}" "Clear search" "Media type: $FILTER_KIND"
+           "Change folder" "Subfolders: $recursive_label" "Refresh" "Open folder")
+  if (( SELECT_ONLY == 0 )); then
+    values+=(r z t d p i P E)
+    labels+=("Random wallpaper" "$(swww_family_label) resize: $SWWW_RESIZE"
+             "Transition: $SWWW_TRANSITION_TYPE" "Duration: ${SWWW_TRANSITION_DURATION}s"
+             "Transition FPS: $SWWW_TRANSITION_FPS" "Interpolation: $SWWW_FILTER"
+             "hyprpaper mode: $HYPERPAPER_MODE" "Post-apply command: $(post_exec_label)")
+  fi
+  values+=(x v)
+  labels+=("Clear preview cache" "Version")
+  values+=(h k j l $'\e[5~' $'\e[6~' $'\e[H' $'\e[F' q)
+  labels+=("Move left" "Move up" "Move down" "Move right"
+           "Page up" "Page down" "First wallpaper" "Last wallpaper" "Quit")
+  option_menu "Commands & settings" "" values labels 0 '?'
 }
 
 choose_backend() {
@@ -4235,7 +4625,11 @@ open_dir() {
 
 do_find_prompt() {
   local v
-  v="$(prompt_line "Find (empty clears): " "$FILTER_QUERY")"
+  if ! v="$(prompt_line "Find (empty clears): " "$FILTER_QUERY")"; then
+    msg "Search unchanged: input cancelled or invalid"
+    NEED_FULL_REDRAW=1
+    return 0
+  fi
   FILTER_QUERY="$(normalize_query "$v")"
   build_filtered
   if (( ${#FILES[@]} > 0 )); then SEL=0; fi
@@ -4252,8 +4646,20 @@ clear_find() {
 }
 
 purge_preview_cache() {
-  find "$THUMB_CACHE_DIR" -maxdepth 1 -type f \( -name '*.six' -o -name '*.png' \) -delete 2>/dev/null || true
-  msg "Cleared preview cache"
+  local -a values=(no yes) labels=("No - keep cached previews" "Yes - clear cached previews")
+  if ! option_menu "Clear preview cache? Are you sure?" no values labels 0 x \
+      "Previews must regenerate as you browse. This may be slow." ||
+      [[ "$OPTION_MENU_VALUE" != yes ]]; then
+    msg "Cache unchanged"
+    NEED_FULL_REDRAW=1
+    return 0
+  fi
+
+  if find "$THUMB_CACHE_DIR" -maxdepth 1 -type f \( -name '*.six' -o -name '*.png' \) -delete 2>/dev/null; then
+    msg "Cleared preview cache"
+  else
+    msg "Could not clear all cached previews"
+  fi
   NEED_FULL_REDRAW=1
 }
 
@@ -4265,7 +4671,11 @@ do_post_exec_prompt() {
   msg "Current post-exec: $(sanitize_text "$current")"
   draw_status_bars
 
-  v="$(prompt_line "Post-exec command (empty disables): " "${POST_EXEC_CMD:-}")"
+  if ! v="$(prompt_line "Post-exec command (empty disables): " "${POST_EXEC_CMD:-}")"; then
+    msg "Post-apply command unchanged: input cancelled or invalid"
+    NEED_FULL_REDRAW=1
+    return 0
+  fi
 
   if [[ -z "$v" ]]; then
     POST_EXEC_ENABLED=0
@@ -4285,7 +4695,11 @@ do_post_exec_prompt() {
 
 do_dir_prompt() {
   local v
-  v="$(prompt_line "Wallpaper directory: " "$WALL_DIR")"
+  if ! v="$(prompt_line "Wallpaper directory: " "$WALL_DIR")"; then
+    msg "Folder unchanged: input cancelled or invalid"
+    NEED_FULL_REDRAW=1
+    return 0
+  fi
 
   # trim leading/trailing whitespace
   v="${v#"${v%%[![:space:]]*}"}"
@@ -4336,14 +4750,26 @@ toggle_recursive() {
 
 # ---------- traps ----------
 cleanup() {
+  local clear_screen=0
+  if (( UI_ACTIVE == 1 )) && [[ "${CLEAR_ON_EXIT:-0}" == "1" && "${WALLPICKER_ALT_SCREEN}" != "1" ]]; then
+    clear_screen=1
+  fi
+  ui_leave || true
+  if (( clear_screen == 1 )); then printf '\e[2J\e[H'; fi
   update_focus_state || true
   save_state || true
-  ui_leave || true
-  if [[ "${CLEAR_ON_EXIT:-0}" == "1" ]]; then
-    printf '\e[2J\e[H'
-  fi
+  return 0
 }
-trap cleanup EXIT INT TERM HUP
+
+# Signal handlers terminate this script; EXIT performs cleanup exactly once.
+on_signal() {
+  CLEAR_ON_EXIT=1
+  exit "$1"
+}
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
 
 on_winch() {
   RESIZE_PENDING=1
@@ -4379,6 +4805,7 @@ Options:
   --no-mpvpaper           Random CLI actions skip .mp4 files
   --no-sixel              Disable image previews (UI only)
   --alt-screen            Use alternate screen buffer
+  --icons STYLE           unicode (default) | nerd (Nerd Font Mono)
   --force-encoder NAME    chafa | img2sixel | magick | kitty
   --post-exec CMD         Run CMD after each successful wallpaper apply
   --no-post-exec          Disable the saved post-exec hook
@@ -4455,6 +4882,14 @@ parse_args() {
         WALLPICKER_ALT_SCREEN=1
         shift
         ;;
+      --icons)
+        [[ $# -ge 2 ]] || die "Missing value for $1"
+        case "$2" in
+          unicode|nerd) WALLPICKER_ICONS="$2" ;;
+          *) die "Invalid --icons: $2 (use: unicode | nerd)" ;;
+        esac
+        shift 2
+        ;;
       --force-encoder)
         [[ $# -ge 2 ]] || die "Missing value for $1"
         WALLPICKER_FORCE_ENCODER="$2"
@@ -4525,6 +4960,11 @@ main() {
   load_state
   parse_args "$@"
 
+  case "$WALLPICKER_ICONS" in
+    unicode|nerd) ;;
+    *) die "Invalid WALLPICKER_ICONS: $WALLPICKER_ICONS (use: unicode | nerd)" ;;
+  esac
+
   [[ "$BACKEND" == "swww" || "$BACKEND" == "hyprpaper" || "$BACKEND" == "mpvpaper" ]] || BACKEND="hyprpaper"
 
   if (( RESTORE_ONLY == 1 )); then
@@ -4581,7 +5021,17 @@ main() {
     [[ -n "${key:-}" ]] || continue
 
     if handle_mouse_event "$key"; then
-      continue
+      [[ -n "$MOUSE_ACTION_KEY" ]] || continue
+      key="$MOUSE_ACTION_KEY"
+    fi
+
+    if [[ "$key" == "?" ]]; then
+      if ! choose_browser_command; then continue; fi
+      key="$OPTION_MENU_VALUE"
+      # Show the browser again before entering a text prompt from the menu.
+      case "$key" in
+        f|D|E) draw_full_ui ;;
+      esac
     fi
 
     prev_sel="$SEL"
@@ -4591,6 +5041,9 @@ main() {
       q|Q)
         CLEAR_ON_EXIT=1
         RUNNING=0
+        ;;
+      $'\e')
+        if (( SELECT_ONLY == 1 )); then CLEAR_ON_EXIT=1; RUNNING=0; fi
         ;;
       v|V)
         awtwall_show_version_screen
@@ -4617,11 +5070,11 @@ main() {
         moved=1
         ;;
       $'\e[C'|l)
-        move_sel_delta 1
+        move_sel_delta 1 1
         moved=1
         ;;
       $'\e[D'|h)
-        move_sel_delta -1
+        move_sel_delta -1 1
         moved=1
         ;;
       $'\e[5~')
@@ -4680,22 +5133,22 @@ main() {
         (( POST_EXEC_ALLOWED == 1 )) && do_post_exec_prompt
         ;;
       z)
-        choose_swww_resize
+        if (( SELECT_ONLY == 0 )); then choose_swww_resize; fi
         ;;
       t)
-        choose_swww_transition
+        if (( SELECT_ONLY == 0 )); then choose_swww_transition; fi
         ;;
       d)
-        choose_swww_duration
+        if (( SELECT_ONLY == 0 )); then choose_swww_duration; fi
         ;;
       p)
-        choose_swww_fps
+        if (( SELECT_ONLY == 0 )); then choose_swww_fps; fi
         ;;
       i)
-        choose_swww_interp
+        if (( SELECT_ONLY == 0 )); then choose_swww_interp; fi
         ;;
       P)
-        choose_hyprpaper_mode
+        if (( SELECT_ONLY == 0 )); then choose_hyprpaper_mode; fi
         ;;
       o)
         open_dir

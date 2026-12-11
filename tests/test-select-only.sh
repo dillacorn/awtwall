@@ -37,7 +37,7 @@ grep -Fq 'POST_EXEC_ALLOWED=0' "$AWTWALL" \
   || fail "selection-only mode does not suppress post-apply hooks"
 grep -Fq 'if (( SELECT_ONLY == 0 )) && ! ensure_backend_available; then' "$AWTWALL" \
   || fail "selection-only mode still requires a wallpaper backend"
-grep -Fq 'selection-only encoder=${SIXEL_ENCODER_LABEL}' "$AWTWALL" \
+grep -Fq 'selection-only | Preview: $SIXEL_ENCODER_LABEL' "$AWTWALL" \
   || fail "selection-only UI still exposes normal backend/display status"
 
 printf 'PASS: awtwall selection-only picker contract\n'
