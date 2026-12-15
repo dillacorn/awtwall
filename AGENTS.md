@@ -47,11 +47,11 @@ Apply the user's authorization to the exact requested operation, version and des
 
 ## Validation
 
-For Bash or behavior changes, run `bash tests/validate.sh` from a clone. This is the shared validation entrypoint for local contributors and active CI. Keep test code and this entrypoint portable and public; keep private workflow configuration out of public exports.
+For Bash or behavior changes, run the directly affected regressions during development; run `bash tests/validate.sh` from a clone for final stable validation or when risk requires broader coverage. This is the shared validation entrypoint for local contributors and active CI. Keep test code and this entrypoint portable and public; keep private workflow configuration out of public exports.
 
 Run `shellcheck` on changed shell files when it is available and the repository's existing style does not intentionally conflict with it.
 
-For documentation-only changes (including AGENTS.md), verify the exact diff and relevant Markdown links/paths; run `git diff --check` when working from a local checkout. Do not trigger full application CI for prose-only instructions, release metadata or published release-body edits. Reuse the verified full baseline when runtime, packaging, test coverage, runner isolation and security boundaries are unchanged. Focused checks are appropriate for isolated development; mixed/runtime, uncertain, security or packaging changes and new stable releases require full shared validation. Never bypass required checks or rerun identical successful CI merely because a ref changes.
+For documentation-only changes (including AGENTS.md), verify the exact diff and relevant Markdown links/paths; run `git diff --check` when working from a local checkout. Do not trigger full application CI for prose-only instructions, release metadata or published release-body edits. Reuse the verified full baseline when runtime, packaging, test coverage, runner isolation and security boundaries are unchanged. Focused checks are appropriate for private testing iterations. Mixed, uncertain, security or packaging changes require broader early checks when concrete risk warrants them; new stable releases always require full shared validation. Never bypass required checks or rerun identical successful CI merely because a ref changes.
 
 Do not claim runtime wallpaper, compositor, preview, or terminal UI behavior is verified unless it was actually exercised in an appropriate Wayland session.
 
@@ -79,3 +79,9 @@ Forgejo is the sole Actions platform. Do not restore GitHub or Gitea workflows, 
 - Update only the existing release body. Never recreate, delete, or move its tag to change notes.
 - Immediately reread the release and verify the intended body and unchanged metadata.
 - If direct authenticated release maintenance is unavailable, stop before publication and report the blocker.
+
+## Private testing versus stable delivery
+
+- During iterative development, run the narrowest relevant executable regressions, syntax checks, and affected artifact or checksum checks first. Avoid repeatedly dispatching full CI for each refinement or prose-only `AGENTS.md` change. Verify the exact diff and applicable documentation links.
+- With explicit authorization, a testing-only fast-forward to private Forgejo main or a distinct, clearly marked immutable private prerelease may precede full release CI. Use a new candidate identifier for subsequent iterations; preserve existing tags and stable update selection. Use the supported private testing path when an updater excludes prereleases. Verify the exact commit, appropriate test-artifact checks and readback; disclose failed/unrun checks and runtime gaps. Never equate a prerelease with a stable release or deployment.
+- Once the maintainer accepts the test update (or explicitly waives personal testing), run the project's required complete validation on the exact final stable candidate before release approval. Reuse exact successful evidence across fast-forwards; rerun affected checks if the candidate changes. Keep full validation mandatory for stable publication and retain all project-specific packaging, security, hardware, issue/PR and public-delivery gates. Run broader checks earlier when concrete risk requires them. Do not weaken tests, ignore known unsafe behavior, or skip an existing required artifact/safety check to speed up testing.
