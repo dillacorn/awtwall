@@ -63,6 +63,22 @@ Use `--select-result PATH` when another application needs a machine-consumable r
 
 Mouse click, `Space`, or `Enter` accepts the current item. `Escape`, `q`, or `Q` cancels without returning a selection.
 
+## Noninteractive wallpaper API
+
+Requires `jq` for JSON. These two standalone modes must be the first argument and do not open the picker, change its preferences, run post-apply hooks, or scan wallpaper directories.
+
+```bash
+awtwall --wallpaper-state
+awtwall --apply-wallpaper "/home/user/Pictures/wallpapers/forest.png" --output DP-1
+awtwall --apply-wallpaper "/home/user/Pictures/wallpapers/loop.mp4" --output DP-3 --backend mpvpaper
+```
+
+- `--wallpaper-state`: returns one JSON object with `schema: 1`, `source: "awtwall-saved"`, and `outputs` sorted by output name. Each entry has `output`, `path`, `backend`, and boolean `connected`. Active outputs without saved selections have null path/backend. Disconnected saved selections are included. This is Awtwall's last recorded selection, not a live framebuffer or third-party wallpaper query. Unknown state must not be treated as a restorable wallpaper.
+- `--apply-wallpaper PATH --output NAME [--backend NAME]`: accepts one absolute, readable local file and one exact connected output. No all-display target, wildcard, tabs, or line breaks. Backend names are `swww` (including the `awww` alias), `hyprpaper`, and `mpvpaper`. Without an explicit backend, reuse a compatible saved backend when available in the current compositor; MP4 uses mpvpaper, GIF uses swww, and still images otherwise use the saved picker preference or available still backend.
+- Success exits zero with one JSON object containing `schema: 1`, `ok: true`, `output`, `path`, and the actual normalized `backend`. Failure exits nonzero with diagnostics on stderr and no success JSON. The API waits for swww's command result, checks hyprpaper's acknowledgment, and checks mpvpaper process startup; these are backend acknowledgments, not visual verification.
+- To protect other outputs, the API refuses unsafe global daemon transitions, starting still-image daemons on multiple displays, and ambiguous or untracked mpvpaper processes. Use the normal picker to establish the desired backend first. hyprpaper paths containing commas are rejected. Failed backend application attempts recovery of the recorded previous selection when possible; failure does not commit a new saved selection. Recovery is best effort, not a guarantee of visual restoration.
+- Serialize wallpaper mutations (including the picker and restore commands); a snapshot is not a transaction across multiple calls. For Undo, capture the connected output's non-null path and backend before applying, then invoke the exact same API with those values. Do not read or write private state files.
+
 ## Icon styles
 
 Awtwall automatically uses Nerd Font icons when Fontconfig detects an installed Nerd Font, otherwise it uses Unicode. For consistent one-cell icons, configure your terminal to use a [Nerd Font Mono](https://www.nerdfonts.com/font-downloads) font. Font detection cannot determine the active terminal font; use `--icons unicode` or `--icons nerd` to override it, or set `WALLPICKER_ICONS` to `unicode`, `nerd`, or `auto`. Awtwall never installs fonts.

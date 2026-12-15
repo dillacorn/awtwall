@@ -30,7 +30,7 @@ APP_NAME="awtwall"
 APP_ID="awtwall"
 
 # AWTWALL_VERSION_BLOCK_BEGIN
-AWTWALL_VERSION="${AWTWALL_VERSION:-v3.0.1}"  # bump for releases
+AWTWALL_VERSION="${AWTWALL_VERSION:-v3.1.0}"  # bump for releases
 AWTWALL_REPO="${AWTWALL_REPO:-dillacorn/awtwall}"
 AWTWALL_UPDATE_CMD="${AWTWALL_UPDATE_CMD:-}"
 
@@ -143,8 +143,26 @@ awtwall_show_version_screen() {
   NEED_FULL_REDRAW=1
 }
 
+# Reject misplaced API action flags before normal state/TTY initialization.
+# Skip the values of existing options, which may contain arbitrary strings.
+if [[ "${1:-}" != --wallpaper-state && "${1:-}" != --apply-wallpaper ]]; then
+  __awtwall_skip=0
+  for __awtwall_arg in "$@"; do
+    if (( __awtwall_skip )); then __awtwall_skip=0; continue; fi
+    case "$__awtwall_arg" in
+      -d|--dir|-b|--backend|-o|--output|--type|--icons|--force-encoder|--post-exec|--select-result|--start-at)
+        __awtwall_skip=1 ;;
+      --wallpaper-state|--apply-wallpaper)
+        printf 'awtwall: wallpaper API action must be the first argument\n' >&2
+        exit 1 ;;
+    esac
+  done
+  unset __awtwall_skip __awtwall_arg
+fi
+
 # Early exit for version query (avoid TUI init)
 for __awtwall_arg in "$@"; do
+  [[ "${1:-}" != --wallpaper-state && "${1:-}" != --apply-wallpaper ]] || break
   case "$__awtwall_arg" in
     -v|--version)
       awtwall_print_version
@@ -233,7 +251,9 @@ BACKEND_STATE_FILE="${CONFIG_DIR}/backend_state.tsv"
 DEBUG_LOG="${CACHE_DIR}/debug.log"
 KITTY_ERR_LOG="${CACHE_DIR}/kitty.err.log"
 
-mkdir -p "${CONFIG_DIR}" "${THUMB_CACHE_DIR}" "${CACHE_DIR}"
+if [[ "${1:-}" != --wallpaper-state && "${1:-}" != --apply-wallpaper ]]; then
+  mkdir -p "${CONFIG_DIR}" "${THUMB_CACHE_DIR}" "${CACHE_DIR}"
+fi
 
 # ---------- state ----------
 declare -a ALL_FILES=()
@@ -267,6 +287,7 @@ RANDOM_ALLOW_MPV=1          # 1=allow mpvpaper for random CLI actions
 FILTER_KIND_WAS_SET_BY_ARG=0  # 1 when --type was explicitly passed on the CLI
 SELECT_ONLY=0                 # 1=return a selected path without applying wallpaper
 SELECT_ONLY_RESULT_FILE=""    # optional file used by detached external consumers
+WALLPAPER_CLI=0               # strict backend acknowledgments only in the new API
 DISPLAY_SELECTOR_ENABLED=1    # disabled in selection-only mode
 POST_EXEC_ALLOWED=1           # disabled in selection-only mode
 DISPLAY_SOURCE=""
@@ -591,7 +612,7 @@ backend_state_write() {
   if normalized="$(normalize_backend_name "$backend" 2>/dev/null)"; then
     backend="$normalized"
   fi
-  mkdir -p -- "$CONFIG_DIR"
+  mkdir -p -- "$CONFIG_DIR" || return 1
   tmp="${BACKEND_STATE_FILE}.tmp.$$"
   {
     printf 'backend\t%s\n' "$backend"
@@ -600,8 +621,8 @@ backend_state_write() {
       output_img="${BACKEND_STATE_MAP[$k]}"
       printf '%s\t%s\t%s\n' "$k" "$output_backend" "$output_img"
     done | LC_ALL=C sort
-  } > "$tmp"
-  mv -f -- "$tmp" "$BACKEND_STATE_FILE"
+  } > "$tmp" || { rm -f -- "$tmp"; return 1; }
+  mv -f -- "$tmp" "$BACKEND_STATE_FILE" || { rm -f -- "$tmp"; return 1; }
 }
 
 backend_state_set_outputs() {
@@ -860,6 +881,13 @@ hyprpaper_ctl() {
   # Usage: hyprpaper_ctl <seconds> <hyprpaper-subcmd...>
   local sec="$1"
   shift
+
+  if [[ "${WALLPAPER_CLI:-0}" == 1 ]]; then
+    local reply
+    reply="$(run_with_timeout "$sec" hyprctl hyprpaper "$@" </dev/null 2>/dev/null)" || return 1
+    [[ "$reply" == ok ]]
+    return $?
+  fi
 
   if have timeout; then
     timeout -k 0.25s "${sec}s" hyprctl hyprpaper "$@" </dev/null >/dev/null 2>&1
@@ -4778,6 +4806,332 @@ on_signal() {
   CLEAR_ON_EXIT=1
   exit "$1"
 }
+# ---------- noninteractive wallpaper API ----------
+# This path deliberately bypasses UI cleanup, settings writes and post-exec hooks.
+wallpaper_cli_error() {
+  printf 'awtwall: %s\n' "$*" >&2
+  return 1
+}
+
+wallpaper_cli_inventory() {
+  DISPLAY_CHOICES=("All displays")
+  DISPLAY_LABELS=("All displays")
+  DISPLAY_GEOMETRIES=("")
+  DISPLAY_SOURCE=""
+  DISPLAY_FOCUSED=""
+  DISPLAY_LAYOUT_AVAILABLE=0
+  local desktop="${XDG_CURRENT_DESKTOP:-}"
+  case "${desktop,,}" in
+    umbriel) discover_umbriel_displays ;;
+    hyprland) discover_hyprland_displays ;;
+    sway) discover_sway_displays ;;
+    niri) discover_niri_displays ;;
+    *) refresh_display_choices ;;
+  esac || return 1
+  (( ${#DISPLAY_CHOICES[@]} > 1 ))
+}
+
+wallpaper_cli_read() {
+  if [[ -e "$BACKEND_STATE_FILE" && ( ! -f "$BACKEND_STATE_FILE" || ! -r "$BACKEND_STATE_FILE" ) ]]; then
+    wallpaper_cli_error "Cannot read wallpaper state"
+    return 1
+  fi
+  backend_state_read
+}
+
+wallpaper_cli_state() {
+  local out path backend connected row
+  local -a rows=()
+  local -A outputs=()
+  wallpaper_cli_inventory || { wallpaper_cli_error "Cannot discover active displays"; return 1; }
+  wallpaper_cli_read || return 1
+  for out in "${!BACKEND_STATE_MAP[@]}"; do outputs["$out"]=false; done
+  for out in "${DISPLAY_CHOICES[@]}"; do
+    [[ "$out" == "All displays" ]] && continue
+    outputs["$out"]=true
+  done
+  for out in "${!outputs[@]}"; do
+    path="${BACKEND_STATE_MAP[$out]:-}"
+    backend=""
+    if [[ -n "$path" ]]; then
+      backend="$(backend_state_output_backend_for "$out" || true)"
+    fi
+    connected="${outputs[$out]}"
+    row="$(jq -cn --arg output "$out" --arg path "$path" --arg backend "$backend" \
+      --argjson connected "$connected" \
+      '{output:$output,path:(if $path=="" then null else $path end),backend:(if $backend=="" then null else $backend end),connected:$connected}')" || return 1
+    rows+=("$row")
+  done
+  printf '%s\n' "${rows[@]}" | jq -s '{schema:1,source:"awtwall-saved",outputs:sort_by(.output)}'
+}
+
+wallpaper_cli_compatible() {
+  case "$1:$2" in
+    swww:IMAGES|swww:GIF|hyprpaper:IMAGES|mpvpaper:MP4) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+wallpaper_cli_valid_path() {
+  [[ "$1" == /* && "$1" != *[$'\n\r\t']* && -f "$1" && -r "$1" ]]
+}
+
+# The legacy mpvpaper helpers match substrings and may stop an ALL instance.
+# For the API, inspect exact argv and refuse ambiguous/external processes.
+wallpaper_cli_mpv_scan() {
+  local target="$1" proc comm pid
+  local -a argv=()
+  CLI_MPV_PID=""
+  CLI_MPV_PATH=""
+  for proc in /proc/[0-9]*; do
+    [[ -O "$proc" ]] || continue
+    { IFS= read -r comm <"$proc/comm"; } 2>/dev/null || continue
+    [[ "$comm" == "mpvpaper" ]] || continue
+    pid="${proc##*/}"
+    argv=()
+    if ! { mapfile -d '' -t argv <"$proc/cmdline"; } 2>/dev/null; then
+      [[ ! -d "$proc" ]] && continue
+      return 1
+    fi
+    # Exited/zombie processes have no command line and cannot display wallpaper.
+    (( ${#argv[@]} > 0 )) || continue
+    # Only the invocation used by start_mpvpaper_detached is safe to replace.
+    if (( ${#argv[@]} != 5 )) || [[ "${argv[0]##*/}" != mpvpaper ||
+        "${argv[1]}" != -o || "${argv[2]}" != "no-audio --loop-file=inf" ||
+        "${argv[3]}" == ALL || ! "${argv[3]}" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
+      return 1
+    fi
+    [[ "${argv[3]}" == "$target" ]] || continue
+    [[ -z "$CLI_MPV_PID" ]] || return 1
+    # Never stop a same-named output belonging to another Wayland session.
+    local -a env=()
+    local item display="" runtime=""
+    { mapfile -d '' -t env <"$proc/environ"; } 2>/dev/null || return 1
+    for item in "${env[@]}"; do
+      case "$item" in
+        WAYLAND_DISPLAY=*) display="${item#*=}" ;;
+        XDG_RUNTIME_DIR=*) runtime="${item#*=}" ;;
+      esac
+    done
+    [[ -n "${WAYLAND_DISPLAY:-}" && -n "${XDG_RUNTIME_DIR:-}" &&
+       "$display" == "$WAYLAND_DISPLAY" && "$runtime" == "$XDG_RUNTIME_DIR" ]] || return 1
+    CLI_MPV_PID="$pid"
+    CLI_MPV_PATH="${argv[4]}"
+  done
+}
+
+wallpaper_cli_mpv_stop() {
+  local out="$1" pid="$2" expected_path="$3" i
+  wallpaper_cli_mpv_scan "$out" || return 1
+  [[ "$CLI_MPV_PID" == "$pid" && "$CLI_MPV_PATH" == "$expected_path" ]] || return 1
+  kill -TERM "$pid" 2>/dev/null || return 1
+  for i in {1..20}; do
+    wallpaper_cli_mpv_scan "$out" || return 1
+    [[ -z "$CLI_MPV_PID" ]] && return 0
+    [[ "$CLI_MPV_PID" == "$pid" && "$CLI_MPV_PATH" == "$expected_path" ]] || return 1
+    sleep 0.1
+  done
+  return 1
+}
+
+wallpaper_cli_backend_available() {
+  # hyprpaper is not usable merely because Hyprland packages are installed.
+  [[ "$1" != hyprpaper || "$DISPLAY_SOURCE" == Hyprland ]] || return 1
+  backend_is_available "$1"
+}
+
+wallpaper_cli_backend_ready() {
+  local backend="$1" img="$2"
+  wallpaper_cli_compatible "$backend" "$(file_kind_for_path "$img")" &&
+    wallpaper_cli_backend_available "$backend" ||
+    { wallpaper_cli_error "Backend $backend unavailable or incompatible with wallpaper"; return 1; }
+  if [[ "$backend" == hyprpaper && "$img" == *,* ]]; then
+    wallpaper_cli_error "hyprpaper cannot safely address a path containing a comma"
+    return 1
+  fi
+  # Do not restart/stop a global daemon to satisfy a single-output request.
+  if [[ "$backend" == swww ]]; then
+    if is_hyprpaper_running; then
+      wallpaper_cli_error "Cannot switch to swww while hyprpaper is running without affecting other outputs"
+      return 1
+    fi
+    if (( ${#DISPLAY_CHOICES[@]} > 2 )) && ! "$SWWW_CMD" query >/dev/null 2>&1; then
+      wallpaper_cli_error "Start the swww-family daemon with the picker before per-output application on multiple displays"
+      return 1
+    fi
+  elif [[ "$backend" == hyprpaper ]] && (( ${#DISPLAY_CHOICES[@]} > 2 )) && ! is_hyprpaper_running; then
+    wallpaper_cli_error "Start hyprpaper with the picker before per-output application on multiple displays"
+    return 1
+  fi
+  return 0
+}
+
+wallpaper_cli_backend_apply() {
+  local backend="$1" out="$2" img="$3"
+  case "$backend" in
+    swww) swww_apply_output "$out" "$img" ;;
+    hyprpaper) hyprpaper_apply_output "$out" "$img" ;;
+    mpvpaper)
+      start_mpvpaper_detached "$out" "$img" || return 1
+      wallpaper_cli_mpv_scan "$out" &&
+        [[ -n "$CLI_MPV_PID" && "$CLI_MPV_PATH" == "$img" ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+wallpaper_cli_recover() {
+  local out="$1" old_backend="$2" old_path="$3" old_pid="$4" attempted_backend="$5" attempted_path="$6"
+  if ! wallpaper_cli_mpv_scan "$out"; then
+    wallpaper_cli_error "Recovery could not verify video processes; saved selection retained"
+    return 1
+  fi
+  if [[ -n "$CLI_MPV_PID" ]]; then
+    if [[ "$CLI_MPV_PID" == "$old_pid" && "$CLI_MPV_PATH" == "$old_path" ]]; then
+      wallpaper_cli_error "Previous video still running; saved selection retained"
+      return 1
+    fi
+    if [[ "$attempted_backend" != mpvpaper || "$CLI_MPV_PATH" != "$attempted_path" ]]; then
+      wallpaper_cli_error "Recovery will not stop an unrelated video process; saved selection retained"
+      return 1
+    fi
+    wallpaper_cli_mpv_stop "$out" "$CLI_MPV_PID" "$attempted_path" || {
+      wallpaper_cli_error "Recovery could not stop replacement video; saved selection retained"
+      return 1
+    }
+  fi
+  if wallpaper_cli_valid_path "$old_path" &&
+      wallpaper_cli_backend_ready "$old_backend" "$old_path" &&
+      wallpaper_cli_backend_apply "$old_backend" "$out" "$old_path"; then
+    wallpaper_cli_error "Previous selection reapplied; saved selection retained"
+  else
+    wallpaper_cli_error "Previous wallpaper could not be recovered; saved selection retained"
+  fi
+  return 1
+}
+
+wallpaper_cli_apply() {
+  local img="$1" out="$2" requested="$3"
+  local kind backend old_backend old_path old_pid item found=0 saved_backend ack
+  [[ "$out" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && "$out" != ALL && "$out" != backend ]] ||
+    { wallpaper_cli_error "Expected an exact output name"; return 1; }
+  wallpaper_cli_valid_path "$img" ||
+    { wallpaper_cli_error "Expected an absolute readable local file without tabs or line breaks"; return 1; }
+  kind="$(file_kind_for_path "$img")"
+  [[ "$kind" != OTHER ]] || { wallpaper_cli_error "Unsupported wallpaper type"; return 1; }
+  wallpaper_cli_inventory || { wallpaper_cli_error "Cannot discover active displays"; return 1; }
+  for item in "${DISPLAY_CHOICES[@]}"; do
+    [[ "$item" == "$out" ]] && found=1
+  done
+  (( found )) || { wallpaper_cli_error "Output is not connected: $out"; return 1; }
+  wallpaper_cli_read || return 1
+  old_path="${BACKEND_STATE_MAP[$out]:-}"
+  old_backend="$(backend_state_output_backend_for "$out" || true)"
+  if [[ -n "$requested" ]]; then
+    backend="$(normalize_backend_name "$requested")" ||
+      { wallpaper_cli_error "Unknown backend: $requested"; return 1; }
+  elif [[ "$kind" == MP4 ]]; then
+    backend=mpvpaper
+  elif wallpaper_cli_compatible "$old_backend" "$kind" && wallpaper_cli_backend_available "$old_backend"; then
+    backend="$old_backend"
+  elif [[ "$kind" == GIF ]]; then
+    backend=swww
+  elif wallpaper_cli_compatible "$BACKEND" "$kind" && wallpaper_cli_backend_available "$BACKEND"; then
+    backend="$BACKEND"
+  else
+    backend="$(default_still_backend)"
+  fi
+  wallpaper_cli_backend_ready "$backend" "$img" || return 1
+  ack="$(jq -cn --arg output "$out" --arg path "$img" --arg backend "$backend" \
+    '{schema:1,ok:true,output:$output,path:$path,backend:$backend}')" || return 1
+  wallpaper_cli_mpv_scan "$out" ||
+    { wallpaper_cli_error "Cannot isolate mpvpaper processes safely"; return 1; }
+  old_pid="$CLI_MPV_PID"
+  if [[ -n "$old_pid" && ( "$old_backend" != mpvpaper || "$CLI_MPV_PATH" != "$old_path" ) ]]; then
+    wallpaper_cli_error "Refusing to replace an untracked video wallpaper"
+    return 1
+  fi
+  # Preserve the backend of legacy two-column entries before updating the
+  # default header. An unknown backend cannot be safely rewritten.
+  for item in "${!BACKEND_STATE_MAP[@]}"; do
+    [[ "$item" == "$out" ]] && continue
+    saved_backend="$(backend_state_output_backend_for "$item")" ||
+      { wallpaper_cli_error "Unknown saved backend for $item"; return 1; }
+    BACKEND_STATE_OUTPUT_BACKEND_MAP["$item"]="$saved_backend"
+  done
+  mkdir -p -- "$CONFIG_DIR" || return 1
+  [[ -w "$CONFIG_DIR" ]] || { wallpaper_cli_error "Wallpaper state is not writable"; return 1; }
+
+  # If replacing a video with another video, release only that exact process.
+  # For still/GIF replacements, apply first, then remove the old video overlay.
+  if [[ "$backend" == mpvpaper && -n "$old_pid" ]]; then
+    if ! wallpaper_cli_mpv_stop "$out" "$old_pid" "$old_path"; then
+      wallpaper_cli_error "Could not stop previous video" || true
+      wallpaper_cli_recover "$out" "$old_backend" "$old_path" "$old_pid" "$backend" "$img"
+      return 1
+    fi
+  fi
+  if ! wallpaper_cli_backend_apply "$backend" "$out" "$img"; then
+    wallpaper_cli_error "Backend $backend failed on $out" || true
+    wallpaper_cli_recover "$out" "$old_backend" "$old_path" "$old_pid" "$backend" "$img"
+    return 1
+  fi
+  if [[ "$backend" != mpvpaper && -n "$old_pid" ]]; then
+    if ! wallpaper_cli_mpv_stop "$out" "$old_pid" "$old_path"; then
+      wallpaper_cli_error "Could not remove previous video" || true
+      wallpaper_cli_recover "$out" "$old_backend" "$old_path" "$old_pid" "$backend" "$img"
+      return 1
+    fi
+  fi
+  BACKEND_STATE_MAP["$out"]="$img"
+  BACKEND_STATE_OUTPUT_BACKEND_MAP["$out"]="$backend"
+  if ! backend_state_write "${BACKEND_STATE_BACKEND:-$backend}"; then
+    wallpaper_cli_error "Could not persist wallpaper selection" || true
+    wallpaper_cli_recover "$out" "$old_backend" "$old_path" "$old_pid" "$backend" "$img"
+    return 1
+  fi
+  printf '%s\n' "$ack"
+}
+
+wallpaper_cli() {
+  local action="$1" img="" out="" requested=""
+  shift
+  if [[ "$action" == --wallpaper-state ]]; then
+    (( $# == 0 )) || { wallpaper_cli_error "--wallpaper-state takes no arguments"; return 1; }
+    have jq || { wallpaper_cli_error "The wallpaper API requires jq"; return 1; }
+    wallpaper_cli_state
+    return $?
+  fi
+  (( $# >= 1 )) || { wallpaper_cli_error "--apply-wallpaper requires a path"; return 1; }
+  img="$1"
+  shift
+  while (( $# )); do
+    case "$1" in
+      -o|--output)
+        [[ $# -ge 2 && -z "$out" && -n "$2" ]] ||
+          { wallpaper_cli_error "Expected one --output value"; return 1; }
+        out="$2"; shift 2 ;;
+      -b|--backend)
+        [[ $# -ge 2 && -z "$requested" && -n "$2" ]] ||
+          { wallpaper_cli_error "Expected one --backend value"; return 1; }
+        requested="$2"; shift 2 ;;
+      *) wallpaper_cli_error "Unexpected wallpaper API argument: $1"; return 1 ;;
+    esac
+  done
+  [[ -n "$out" ]] || { wallpaper_cli_error "--apply-wallpaper requires --output"; return 1; }
+  have jq || { wallpaper_cli_error "The wallpaper API requires jq"; return 1; }
+  WALLPAPER_CLI=1
+  AWTWALL_SWWW_ASYNC_APPLY=0
+  # Load existing preferences without saving or running hooks.
+  load_state
+  wallpaper_cli_apply "$img" "$out" "$requested"
+}
+
+# Dispatch before installing UI cleanup traps; no TUI settings are saved.
+if [[ "${1:-}" == --wallpaper-state || "${1:-}" == --apply-wallpaper ]]; then
+  if wallpaper_cli "$@"; then exit 0; else exit 1; fi
+fi
+
 trap cleanup EXIT
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
@@ -4823,6 +5177,8 @@ Options:
   --no-post-exec          Disable the saved post-exec hook
   --select-only           Select a file and exit without applying wallpaper
   --select-result PATH    Write the selected absolute path to PATH
+  --wallpaper-state       JSON snapshot of saved per-output wallpapers
+  --apply-wallpaper PATH  Apply exact absolute file with --output NAME [--backend NAME]
   -h, --help              Show help
   -v, --version           Print version and check latest release
   --resume                Start at last saved selection
