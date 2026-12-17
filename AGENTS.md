@@ -15,6 +15,24 @@ Apply the user's authorization to the exact requested operation, version and des
 - **Publishing workflows are publication actions.** Do not create or trigger a one-use release bridge, automatic publisher, tag, GitHub Release, or other distribution publication without an active authorization for that particular publication. Drafting notes, choosing a candidate version, and preparing a normal feature PR do not by themselves require release approval.
 - **When no delivery approval exists, stop before delivery.** Leave implementation on the requested branch or a normal review branch/PR and report what is awaiting authorization. Preserve existing repository-specific validation, tagging, security, and release-note requirements when proceeding with an authorized operation.
 
+## Repository roles and delivery order
+
+- Forgejo `dillacorn/awtwall` is the primary development repository: development branches, complete private CI validation, prereleases, and stable releases are published here first.
+- GitHub `dillacorn/awtwall` is the public distribution repository; `awtwall-update` installs from its `main`. Sync GitHub only after the corresponding Forgejo stable release exists, and only with the maintainer's separate review and approval for that GitHub publication.
+- The AUR `awtwall` package is the downstream Arch Linux distribution channel. Update it only after the GitHub release and source archive are verified, and only with explicit approval. Per Change discipline above, approvals do not carry between GitHub and AUR.
+- Keep private repository details out of content exported to GitHub. Do not automatically publish AGENTS.md guidance to GitHub; the public copy stays at the last explicitly approved version.
+
+### AUR package updates
+
+The AUR SSH authentication lives on the maintainer's Arch Linux desktop, which the agent cannot access. For every AUR update, the agent must provide complete, safe, copy-ready commands for the maintainer to run interactively on that machine: outer syntax usable from both Bash and Fish, no secrets echoed, and no step that depends on unverified state.
+
+Before presenting those commands, verify from the repository side:
+
+- The exact Forgejo release/tag and its matching GitHub release/tag. The AUR update targets exactly that version and tag; do not bump, rewrite, or reuse version or tag numbers.
+- The GitHub source archive URL is pinned to the exact tag rather than a moving branch, and its checksum matches what the PKGBUILD must expect.
+- PKGBUILD changes stay consistent with `.SRCINFO`: require refreshing checksums, regenerating `.SRCINFO`, a successful local package build, and review of packaged contents before submitting to the AUR.
+- The remote AUR state matches expectations (maintainer confirms the current AUR repository), and submission uses the maintainer's desktop SSH key through their established AUR workflow.
+
 ## Project shape
 
 - `awtwall` is the main application. Keep it as a single Bash executable unless the maintainer explicitly asks to split it.

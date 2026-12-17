@@ -23,6 +23,19 @@ move_sel_grid 0 -1; expect 7
 move_sel_grid 0 1; expect 0
 move_sel_delta -1 1; expect 7
 move_sel_delta 1 1; expect 0
+SEL=0
+move_sel_grid -1 0; expect 2
+move_sel_grid 1 0; expect 0
+SEL=3
+move_sel_grid -1 0; expect 5
+move_sel_grid 1 0; expect 3
+SEL=6
+move_sel_grid -1 0; expect 7
+move_sel_grid 1 0; expect 6
+GRID_COLS=1
+move_sel_grid 1 0; expect 6
+move_sel_grid -1 0; expect 6
+GRID_COLS=3
 SEL=1
 move_sel_grid 0 -1; expect 0
 move_sel_grid 0 1; expect 3
@@ -32,6 +45,22 @@ move_sel_grid 0 1; expect 0
 move_sel_delta -6; expect 0
 SEL=7
 move_sel_delta 6; expect 7
+# A partial last row holding one item stays put in both directions.
+FILES=(a b c d)
+SEL=3
+move_sel_grid 1 0; expect 3
+move_sel_grid -1 0; expect 3
+FILES=(a b c d e f g h)
+# Arrow keys and h/l share one case branch each; each branch must dispatch
+# to the identical move_sel_grid arguments.
+check_nav_binding() { # $1: exact case-label line, $2: expected arguments
+  grep -Fx -A1 -- "$1" "$APP" | sed -n '2p' | grep -qF -- "move_sel_grid $2" ||
+    fail "binding $1 does not run move_sel_grid $2"
+}
+check_nav_binding "      \$'\\e[D'|h)" "-1 0"
+check_nav_binding "      \$'\\e[C'|l)" "1 0"
+check_nav_binding "      \$'\\e[A'|k)" "0 -1"
+check_nav_binding "      \$'\\e[B'|j)" "0 1"
 FILES=(only)
 SEL=0
 move_sel_grid 0 -1; expect 0

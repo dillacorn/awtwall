@@ -30,7 +30,7 @@ APP_NAME="awtwall"
 APP_ID="awtwall"
 
 # AWTWALL_VERSION_BLOCK_BEGIN
-AWTWALL_VERSION="${AWTWALL_VERSION:-v3.1.0}"  # bump for releases
+AWTWALL_VERSION="${AWTWALL_VERSION:-v3.1.1}"  # bump for releases
 AWTWALL_REPO="${AWTWALL_REPO:-dillacorn/awtwall}"
 AWTWALL_UPDATE_CMD="${AWTWALL_UPDATE_CMD:-}"
 
@@ -145,14 +145,14 @@ awtwall_show_version_screen() {
 
 # Reject misplaced API action flags before normal state/TTY initialization.
 # Skip the values of existing options, which may contain arbitrary strings.
-if [[ "${1:-}" != --wallpaper-state && "${1:-}" != --apply-wallpaper ]]; then
+if [[ "${1:-}" != --wallpaper-state && "${1:-}" != --apply-wallpaper && "${1:-}" != --wallpaper-directory ]]; then
   __awtwall_skip=0
   for __awtwall_arg in "$@"; do
     if (( __awtwall_skip )); then __awtwall_skip=0; continue; fi
     case "$__awtwall_arg" in
       -d|--dir|-b|--backend|-o|--output|--type|--icons|--force-encoder|--post-exec|--select-result|--start-at)
         __awtwall_skip=1 ;;
-      --wallpaper-state|--apply-wallpaper)
+      --wallpaper-state|--apply-wallpaper|--wallpaper-directory)
         printf 'awtwall: wallpaper API action must be the first argument\n' >&2
         exit 1 ;;
     esac
@@ -162,7 +162,7 @@ fi
 
 # Early exit for version query (avoid TUI init)
 for __awtwall_arg in "$@"; do
-  [[ "${1:-}" != --wallpaper-state && "${1:-}" != --apply-wallpaper ]] || break
+  [[ "${1:-}" != --wallpaper-state && "${1:-}" != --apply-wallpaper && "${1:-}" != --wallpaper-directory ]] || break
   case "$__awtwall_arg" in
     -v|--version)
       awtwall_print_version
@@ -251,7 +251,7 @@ BACKEND_STATE_FILE="${CONFIG_DIR}/backend_state.tsv"
 DEBUG_LOG="${CACHE_DIR}/debug.log"
 KITTY_ERR_LOG="${CACHE_DIR}/kitty.err.log"
 
-if [[ "${1:-}" != --wallpaper-state && "${1:-}" != --apply-wallpaper ]]; then
+if [[ "${1:-}" != --wallpaper-state && "${1:-}" != --apply-wallpaper && "${1:-}" != --wallpaper-directory ]]; then
   mkdir -p "${CONFIG_DIR}" "${THUMB_CACHE_DIR}" "${CACHE_DIR}"
 fi
 
@@ -4458,8 +4458,20 @@ move_sel_delta() {
 }
 
 move_sel_grid() {
-  local dx="$1" dy="$2"
-  move_sel_delta "$(( dx + dy * GRID_COLS ))" 1
+  local dx="$1" dy="$2" cols start length column
+  (( ${#FILES[@]} > 0 )) || return 0
+  cols=$(( GRID_COLS > 0 ? GRID_COLS : 1 ))
+  if (( dx != 0 && dy == 0 )); then
+    SEL="$(clamp_int "$SEL" 0 "$(( ${#FILES[@]} - 1 ))")"
+    start=$(( SEL / cols * cols ))
+    length=$(( ${#FILES[@]} - start ))
+    (( length <= cols )) || length=$cols
+    column=$(( (SEL - start + dx % length + length) % length ))
+    SEL=$(( start + column ))
+    update_focus_state || true
+  else
+    move_sel_delta "$(( dx + dy * cols ))" 1
+  fi
 }
 
 choose_browser_command() {
@@ -5096,6 +5108,16 @@ wallpaper_cli_apply() {
 wallpaper_cli() {
   local action="$1" img="" out="" requested=""
   shift
+  if [[ "$action" == --wallpaper-directory ]]; then
+    (( $# == 0 )) || { wallpaper_cli_error "--wallpaper-directory takes no arguments"; return 1; }
+    have jq || { wallpaper_cli_error "The wallpaper API requires jq"; return 1; }
+    SELECT_ONLY=1
+    load_state
+    [[ "$WALL_DIR" == /* && "$WALL_DIR" != *[$'\n\r\t']* ]] ||
+      { wallpaper_cli_error "Invalid configured wallpaper directory"; return 1; }
+    jq -cn --arg path "$WALL_DIR" '{schema:1,source:"awtwall-config",path:$path}'
+    return $?
+  fi
   if [[ "$action" == --wallpaper-state ]]; then
     (( $# == 0 )) || { wallpaper_cli_error "--wallpaper-state takes no arguments"; return 1; }
     have jq || { wallpaper_cli_error "The wallpaper API requires jq"; return 1; }
@@ -5128,7 +5150,7 @@ wallpaper_cli() {
 }
 
 # Dispatch before installing UI cleanup traps; no TUI settings are saved.
-if [[ "${1:-}" == --wallpaper-state || "${1:-}" == --apply-wallpaper ]]; then
+if [[ "${1:-}" == --wallpaper-state || "${1:-}" == --apply-wallpaper || "${1:-}" == --wallpaper-directory ]]; then
   if wallpaper_cli "$@"; then exit 0; else exit 1; fi
 fi
 
@@ -5178,6 +5200,7 @@ Options:
   --select-only           Select a file and exit without applying wallpaper
   --select-result PATH    Write the selected absolute path to PATH
   --wallpaper-state       JSON snapshot of saved per-output wallpapers
+  --wallpaper-directory   JSON effective wallpaper directory (read-only)
   --apply-wallpaper PATH  Apply exact absolute file with --output NAME [--backend NAME]
   -h, --help              Show help
   -v, --version           Print version and check latest release
@@ -5439,11 +5462,11 @@ main() {
         moved=1
         ;;
       $'\e[C'|l)
-        move_sel_delta 1 1
+        move_sel_grid 1 0
         moved=1
         ;;
       $'\e[D'|h)
-        move_sel_delta -1 1
+        move_sel_grid -1 0
         moved=1
         ;;
       $'\e[5~')

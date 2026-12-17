@@ -65,7 +65,7 @@ Mouse click, `Space`, or `Enter` accepts the current item. `Escape`, `q`, or `Q`
 
 ## Noninteractive wallpaper API
 
-Requires `jq` for JSON. These two standalone modes must be the first argument and do not open the picker, change its preferences, run post-apply hooks, or scan wallpaper directories.
+Requires `jq` for JSON. These standalone modes must be the first argument and do not open the picker, change its preferences, run post-apply hooks, or scan wallpaper directories.
 
 ```bash
 awtwall --wallpaper-state
@@ -73,6 +73,7 @@ awtwall --apply-wallpaper "/home/user/Pictures/wallpapers/forest.png" --output D
 awtwall --apply-wallpaper "/home/user/Pictures/wallpapers/loop.mp4" --output DP-3 --backend mpvpaper
 ```
 
+- `--wallpaper-directory`: returns `{schema: 1, source: "awtwall-config", path: "..."}` for the effective wallpaper directory, including the default when no valid custom directory is saved. Does not create the directory, scan wallpapers or require a compositor.
 - `--wallpaper-state`: returns one JSON object with `schema: 1`, `source: "awtwall-saved"`, and `outputs` sorted by output name. Each entry has `output`, `path`, `backend`, and boolean `connected`. Active outputs without saved selections have null path/backend. Disconnected saved selections are included. This is Awtwall's last recorded selection, not a live framebuffer or third-party wallpaper query. Unknown state must not be treated as a restorable wallpaper.
 - `--apply-wallpaper PATH --output NAME [--backend NAME]`: accepts one absolute, readable local file and one exact connected output. No all-display target, wildcard, tabs, or line breaks. Backend names are `swww` (including the `awww` alias), `hyprpaper`, and `mpvpaper`. Without an explicit backend, reuse a compatible saved backend when available in the current compositor; MP4 uses mpvpaper, GIF uses swww, and still images otherwise use the saved picker preference or available still backend.
 - Success exits zero with one JSON object containing `schema: 1`, `ok: true`, `output`, `path`, and the actual normalized `backend`. Failure exits nonzero with diagnostics on stderr and no success JSON. The API waits for swww's command result, checks hyprpaper's acknowledgment, and checks mpvpaper process startup; these are backend acknowledgments, not visual verification.

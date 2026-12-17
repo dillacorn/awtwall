@@ -38,6 +38,36 @@ reject() {
   if run "$@" >"$tmp/stdout" 2>"$tmp/stderr"; then printf 'unexpected success: %s\n' "$*" >&2; return 1; fi
   [[ ! -s "$tmp/stdout" && -s "$tmp/stderr" ]]
 }
+mkdir -p "$tmp/custom wallpapers"
+printf 'WALL_DIR=%q\n' "$tmp/custom wallpapers" >>"$settings"
+cp "$settings" "$tmp/settings-before"
+run --wallpaper-directory | jq -e --arg p "$tmp/custom wallpapers" '.schema==1 and .source=="awtwall-config" and .path==$p' >/dev/null
+reject --wallpaper-directory --version
+reject --select-only --wallpaper-directory
+cmp "$settings" "$tmp/settings-before"
+[[ ! -e "$TEST_LOG" ]]
+# Missing or absent saved directories fall back to the built-in default, and
+# the API never creates directories, caches, or runs post-apply hooks.
+mv "$settings" "$tmp/custom-settings"
+run --wallpaper-directory | jq -e --arg p "$HOME/Pictures/wallpapers" '
+  .schema==1 and .source=="awtwall-config" and .path==$p' >/dev/null
+printf 'WALL_DIR=%q\n' "$tmp/removed wallpapers" >>"$settings"
+run --wallpaper-directory | jq -e --arg p "$HOME/Pictures/wallpapers" '
+  .schema==1 and .source=="awtwall-config" and .path==$p' >/dev/null
+[[ ! -e "$tmp/removed wallpapers" && ! -e "$HOME/Pictures/wallpapers" && ! -e "$HOME/.cache/awtwall" ]]
+# A non-absolute saved directory fails closed without success JSON. The
+# directory must exist relative to the working directory because load_state
+# replaces only missing directories with the built-in default.
+mkdir -p "$tmp/relcwd/wallpapers"
+printf 'WALL_DIR=wallpapers\n' >"$settings"
+if (cd "$tmp/relcwd" && run --wallpaper-directory) >"$tmp/stdout" 2>"$tmp/stderr"; then
+  printf 'unexpected success: relative --wallpaper-directory\n' >&2
+  exit 1
+fi
+[[ ! -s "$tmp/stdout" && -s "$tmp/stderr" ]]
+mv "$tmp/custom-settings" "$settings"
+cmp "$settings" "$tmp/settings-before"
+[[ ! -e "$HOME/hook-ran" ]]
 cp "$state" "$tmp/original"
 run --wallpaper-state | jq -e --arg old "$old" --arg other "$other" '
   .schema==1 and .source=="awtwall-saved" and
