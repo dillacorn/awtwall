@@ -21,10 +21,11 @@ Apply the user's authorization to the exact requested operation, version and des
 - GitHub `dillacorn/awtwall` is the public distribution repository; `awtwall-update` installs from its `main`. Sync GitHub only after the corresponding Forgejo stable release exists, and only with the maintainer's separate review and approval for that GitHub publication.
 - The AUR `awtwall` package is the downstream Arch Linux distribution channel. Update it only after the GitHub release and source archive are verified, and only with explicit approval. Per Change discipline above, approvals do not carry between GitHub and AUR.
 - Keep private repository details out of content exported to GitHub. Do not automatically publish AGENTS.md guidance to GitHub; the public copy stays at the last explicitly approved version.
+- The cross-repository publication standard (approval model, evidence reuse, snapshot and release tracks, AUR rules) is `PUBLISHING.md` in the private `dillacorn/github-publisher` repository. This file's stricter repository-specific gates remain binding.
 
 ### AUR package updates
 
-The AUR SSH authentication lives on the maintainer's Arch Linux desktop, which the agent cannot access. For every AUR update, the agent must provide complete, safe, copy-ready commands for the maintainer to run interactively on that machine: outer syntax usable from both Bash and Fish, no secrets echoed, and no step that depends on unverified state.
+The AUR SSH authentication lives on the maintainer's Arch Linux desktop. When that machine is available to the agent and explicitly authorized, the agent may publish directly from it; the 3.1.1 publication was completed that way. Otherwise, provide complete, safe, copy-ready commands for the maintainer to run interactively on that machine: outer syntax usable from both Bash and Fish, no secrets echoed, and no step that depends on unverified state. Verify AUR publication with `git ls-remote` against the AUR remote; the AUR RPC cache may lag a git push, so RPC-only checks are not sufficient immediately after submission.
 
 Before presenting those commands, verify from the repository side:
 
